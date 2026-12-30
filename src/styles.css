@@ -59,6 +59,22 @@ select {
   animation: status-spin 2.8s linear infinite;
 }
 
+/* Carta regalo: si apre con un leggero ingrandimento e raddrizzamento. */
+@keyframes gift-open {
+  from {
+    transform: scale(0.92) rotate(-2deg);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.gift-open {
+  animation: gift-open 0.45s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .status-ring-spin { animation: none; }
 }

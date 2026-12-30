@@ -28,25 +28,42 @@ async function send(msg) {
   await page.keyboard.press("Enter");
   await page.waitForTimeout(500);
 }
-// Open the labeled "Rispondi" voice from the long-press menu.
+// Open the reply draft with a right swipe (WhatsApp gesture).
+async function swipeRight(loc, px = 90) {
+  // Parti dal bordo sinistro della riga del messaggio (la riga è larga tutto
+  // lo schermo): così il trascinamento resta dentro la viewport anche per i
+  // messaggi propri, che stanno a destra.
+  const row = loc.locator("xpath=ancestor::div[@id][starts-with(@id, 'msg-')][1]");
+  const box = await row.boundingBox();
+  const startX = box.x + 12;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(startX, cy);
+  await page.mouse.down();
+  const steps = 10;
+  for (let i = 1; i <= steps; i++) {
+    await page.mouse.move(startX + (px * i) / steps, cy);
+    await page.waitForTimeout(16);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+}
 async function openReply(loc) {
   await loc.scrollIntoViewIfNeeded();
-  await longPress(loc);
-  await page.locator("button", { hasText: "Rispondi" }).first().click();
-  await page.waitForTimeout(400);
+  await swipeRight(loc);
 }
 
 // Open Sofia thread
 await page.getByRole("button", { name: /Sofia M\./ }).first().click();
 await page.waitForTimeout(600);
 
-// 1. Reply to someone else's seed message
+// 1. Reply to someone else's seed message (swipe); the long-press menu has no Rispondi voice
 const seed = page.locator("text=Ti ho appena mandato i contratti").first();
 await seed.scrollIntoViewIfNeeded();
 await longPress(seed);
-log("menu has labeled Rispondi voice", (await page.locator("button", { hasText: "Rispondi" }).count()) === 1);
-await page.locator("button", { hasText: "Rispondi" }).first().click();
-await page.waitForTimeout(400);
+log("long-press menu has no Rispondi voice", (await page.locator("button", { hasText: "Rispondi" }).count()) === 0);
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+await openReply(seed);
 let t = await text();
 log("composer bar shows sender Sofia M. + snippet", t.includes("Sofia M.") && t.includes("contratti"), t.slice(0, 200));
 // X cancels the draft: snippet goes back to a single occurrence (the original only)

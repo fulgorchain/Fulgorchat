@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Archive,
   ArrowDownLeft,
@@ -7,6 +7,8 @@ import {
   BadgeCheck,
   BarChart2,
   BellOff,
+  Bookmark,
+  Cake,
   Camera,
   Check,
   Copy,
@@ -14,15 +16,19 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  CornerUpLeft,
+  Clock,
   Crop,
   Delete,
   Download,
+  EyeOff,
   Film,
   FileText,
   Folder,
   FlipHorizontal2,
+  Gift,
   HandCoins,
+  HandHeart,
+  Heart,
   Image as ImageIcon,
   Info,
   KeyRound,
@@ -41,8 +47,10 @@ import {
   Pin,
   Play,
   Plus,
+  QrCode,
   Reply,
   RotateCw,
+  ScanLine,
   ScreenShare,
   Search,
   Send,
@@ -57,6 +65,7 @@ import {
   Store,
   Timer,
   Trash2,
+  TrendingUp,
   Type,
   Undo2,
   User,
@@ -83,7 +92,7 @@ import { generateSeedPhrase, isValidSeedPhrase, normalizeSeedPhrase, pickVerifyP
 
 export const Route = createFileRoute("/")({ component: Home });
 
-type MediaKind = "photo" | "video" | "mini" | "voice" | "sticker" | "gif" | "doc" | "location" | "livelocation" | "contact" | "poll" | "request" | "split" | "pot";
+type MediaKind = "photo" | "video" | "mini" | "videomsg" | "voice" | "sticker" | "gif" | "doc" | "location" | "livelocation" | "contact" | "poll" | "request" | "split" | "pot";
 type PollData = {
   question: string;
   options: { text: string; votes: number }[];
@@ -110,6 +119,17 @@ type PotData = {
   goalUnits?: number;
   contributions: PotContribution[];
   closed: boolean;
+};
+// Regalo con biglietto: il pagamento è un pagamento normale (addebitato
+// all'invio); la carta è solo presentazione. `opened` resta falso finché il
+// destinatario non tocca la carta chiusa.
+type GiftDesign = "birthday" | "thanks" | "love";
+type GiftData = {
+  coin: CoinId;
+  amountUnits: number;
+  design: GiftDesign;
+  message: string;
+  opened?: boolean;
 };
 
 type CallLog = {
@@ -155,9 +175,11 @@ type Msg = {
   secret?: string;
   quote?: string;
   replyTo?: ReplyRef;
+  mentions?: string[];
   forwarded?: boolean;
   reaction?: string;
   starred?: boolean;
+  silent?: boolean;
   edited?: boolean;
   sentAt?: number;
   deletedForMe?: boolean;
@@ -168,6 +190,7 @@ type Msg = {
   lng?: number;
   viewOnce?: boolean;
   viewedOnce?: boolean;
+  spoiler?: boolean;
   liveUntil?: number;
   liveEnded?: boolean;
   contactId?: string;
@@ -175,7 +198,18 @@ type Msg = {
   request?: RequestData;
   split?: SplitData;
   pot?: PotData;
+  gift?: GiftData;
   reactionCounts?: Record<string, number>;
+};
+
+// Messaggio programmato (long-press su Invia): resta in coda in
+// localStorage finché l'intervallo di purge non lo consegna.
+type ScheduledMsg = {
+  id: string;
+  chatId: string;
+  text: string;
+  at: number;
+  silent?: boolean;
 };
 type Presence = "online" | "away" | "busy" | "invisible";
 type PrivacyLevel = "all" | "contacts" | "nobody";
@@ -207,6 +241,8 @@ type Chat = {
   communityId?: string;
   private?: boolean;
   agent?: boolean;
+  // Chat speciale "Messaggi salvati" (chat con se stessi, id "saved").
+  saved?: boolean;
   members?: number;
   disappearing?: number;
   description?: string;
@@ -215,6 +251,9 @@ type Chat = {
   memberIds?: string[];
   sendMode?: "all" | "admins";
   messages: Msg[];
+  // Messaggi fissati in chat (id, in ordine di fissaggio, max 3) — diverso
+  // dalle chat fissate (flag `pin` in ChatFlag).
+  pinned?: string[];
 };
 
 type ChatFlag = { pin?: boolean; mute?: boolean; archive?: boolean; pinAt?: number; mutedUntil?: number | null };
@@ -324,14 +363,31 @@ const SEED_STATUS: StatusItem[] = [
 
 const EMOJIS = ["😀", "😂", "😍", "👍", "🔥", "❤️", "✨", "🙏", "⚡", "👋"];
 const REACTIONS = ["❤️", "😂", "👍", "🔥", "😮", "😢"];
-const STICKERS = ["bolt", "heart", "star", "fire", "thumb", "smile", "coin", "spark", "owl", "party", "hundred", "wave"].map((id) => ({
-  id,
-  src: `/stickers/${id}.svg`,
-}));
-const FULGOR_STICKERS = ["fulgor-bolt", "fulgor-coin", "fulgor-rocket", "fulgor-hodl", "fulgor-moon", "fulgor-heart"].map((id) => ({
-  id,
-  src: `/stickers/${id}.svg`,
-}));
+type StickerPack = { id: string; label: CopyKey; items: { id: string; src: string }[] };
+// Pacchetti sticker Fulgo: un nuovo pacchetto = una voce in più qui = una
+// slide in più nella scheda sticker.
+const STICKER_PACKS: StickerPack[] = [
+  {
+    id: "expressions",
+    label: "stickerExpressions",
+    items: ["fulgo-felice", "fulgo-amore", "fulgo-risata", "fulgo-occhiolino", "fulgo-ok", "fulgo-festa", "fulgo-cool", "fulgo-triste", "fulgo-arrabbiato", "fulgo-wow", "fulgo-nanna", "fulgo-ciao"].map((id) => ({ id, src: `/stickers/${id}.png` })),
+  },
+  {
+    id: "scenes",
+    label: "stickerScenes",
+    items: ["fulgo-caffe", "fulgo-musica", "fulgo-regalo", "fulgo-re", "fulgo-soldi", "fulgo-razzo", "fulgo-pizza", "fulgo-selfie", "fulgo-rosa", "fulgo-super", "fulgo-libro", "fulgo-pioggia"].map((id) => ({ id, src: `/stickers/${id}.png` })),
+  },
+  {
+    id: "emotions",
+    label: "stickerEmotions",
+    items: ["fulgo-bacio", "fulgo-pensa", "fulgo-imbarazzo", "fulgo-sbadiglio", "fulgo-gioia", "fulgo-abbraccio", "fulgo-brindisi", "fulgo-malato", "fulgo-zen", "fulgo-campione", "fulgo-boh", "fulgo-linguaccia"].map((id) => ({ id, src: `/stickers/${id}.png` })),
+  },
+  {
+    id: "daily",
+    label: "stickerDaily",
+    items: ["fulgo-buongiorno", "fulgo-telefono", "fulgo-cuffie", "fulgo-chef", "fulgo-foto", "fulgo-palestra", "fulgo-ballo", "fulgo-laurea", "fulgo-guida", "fulgo-laptop", "fulgo-orsetto", "fulgo-calcio"].map((id) => ({ id, src: `/stickers/${id}.png` })),
+  },
+];
 const GIFS = [
   { id: "bolt", src: "/gifs/bolt.gif", tags: "fulmine lightning bolt fulgor" },
   { id: "heart", src: "/gifs/heart.gif", tags: "cuore heart love" },
@@ -342,7 +398,35 @@ const GIFS = [
 ];
 const WALL_COLORS = ["", "#101820", "#1a1408", "#12161c", "#182016", "#1c1218", "#0e1a22", "#24180e"];
 
+// Chat speciale "Messaggi salvati" (chat con se stessi, come Telegram/Signal):
+// sta sempre in cima alla lista. Se l'utente la archivia o la elimina viene
+// ricreata al prossimo avvio (ensureSavedChat, nel caricamento da fc-chats).
+const SAVED_CHAT_ID = "saved";
+
+function makeSavedChat(): Chat {
+  return {
+    id: SAVED_CHAT_ID,
+    nameKey: "savedMessages",
+    initials: "MS",
+    av: "av-agent",
+    previewKey: "savedMessagesHint",
+    timeRaw: "",
+    unread: 0,
+    saved: true,
+    messages: [],
+  };
+}
+
+// Garantisce che la chat "Messaggi salvati" esista e stia per prima; se manca
+// la crea vuota, se è finita in fondo la riporta in cima.
+function ensureSavedChat(list: Chat[]): Chat[] {
+  const rest = list.filter((c) => c.id !== SAVED_CHAT_ID);
+  const found = list.find((c) => c.id === SAVED_CHAT_ID);
+  return [found ?? makeSavedChat(), ...rest];
+}
+
 const SEED: Chat[] = [
+  makeSavedChat(),
   {
     id: "fulgor",
     nameKey: "agentName",
@@ -937,6 +1021,7 @@ function Home() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
+  const [spoilerOn, setSpoilerOn] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [amount, setAmount] = useState("");
   const [coin, setCoin] = useState<CoinId>("fulgor");
@@ -1078,6 +1163,26 @@ function Home() {
     }
     return [];
   });
+  // Messaggi programmati (long-press su Invia): coda in localStorage.
+  const [scheduled, setScheduled] = useState<ScheduledMsg[]>(() => {
+    try {
+      const raw = localStorage.getItem("fc-scheduled");
+      if (raw) {
+        const data = JSON.parse(raw) as unknown;
+        if (Array.isArray(data))
+          return data.filter(
+            (s): s is ScheduledMsg =>
+              !!s && typeof s === "object" && typeof (s as ScheduledMsg).id === "string" && typeof (s as ScheduledMsg).chatId === "string" && typeof (s as ScheduledMsg).text === "string" && typeof (s as ScheduledMsg).at === "number",
+          );
+      }
+    } catch {
+      /* ignore */
+    }
+    return [];
+  });
+  // Ref sincrono per l'intervallo di purge (chiusura con deps []).
+  const scheduledRef = useRef(scheduled);
+  scheduledRef.current = scheduled;
   const [paySource, setPaySource] = useState<"wallet" | "card">("wallet");
   const [meName, setMeName] = useState("Guido");
   const [meAbout, setMeAbout] = useState("");
@@ -1097,6 +1202,9 @@ function Home() {
   const [dataStats, setDataStats] = useState({ sent: 0, received: 0, mediaBytes: 0 });
   const [autoBackup, setAutoBackup] = useState(false);
   const [autoBackupAt, setAutoBackupAt] = useState<number | null>(null);
+  // Icona Mercato crypto in lista chat (default ON; si nasconde dalle Impostazioni).
+  const [showMarket, setShowMarket] = useState(true);
+  const [marketOpen, setMarketOpen] = useState(false);
   const [notifMsg, setNotifMsg] = useState(true);
   const [notifGroup, setNotifGroup] = useState(true);
   const [notifCall, setNotifCall] = useState(true);
@@ -1112,6 +1220,13 @@ function Home() {
   const [bioOpen, setBioOpen] = useState(false);
   // Pagamento in attesa di conferma biometrica: richiesta di pagamento, quota di una spesa divisa o versamento in una cassa comune.
   const [pendingPay, setPendingPay] = useState<{ kind: "request" | "split" | "pot"; messageId: string; coin: CoinId; units: number; memberId?: string } | null>(null);
+  // Regalo con biglietto in attesa di conferma biometrica: addebitato all'invio come un pagamento normale.
+  const [pendingGift, setPendingGift] = useState<{ coin: CoinId; units: number; design: GiftDesign; message: string } | null>(null);
+  // Paga di persona con QR: fogli/schermate QR e pagamento via QR in attesa di conferma biometrica.
+  const [qrShowOpen, setQrShowOpen] = useState(false);
+  const [qrScanOpen, setQrScanOpen] = useState(false);
+  const [qrConfirm, setQrConfirm] = useState<{ addr: string; coin: CoinId; units: number | null } | null>(null);
+  const [pendingQrPay, setPendingQrPay] = useState<{ addr: string; coin: CoinId; units: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [sendBack, setSendBack] = useState<Screen>("wallet");
   const [storeBack, setStoreBack] = useState<Screen>("settings");
@@ -1274,7 +1389,12 @@ function Home() {
       if (rawChats) {
         const savedChats = JSON.parse(rawChats) as Chat[];
         if (Array.isArray(savedChats) && savedChats.length > 0 && savedChats.every((c) => c && typeof c.id === "string" && Array.isArray(c.messages))) {
-          setChats(savedChats);
+          // "Messaggi salvati" sempre presente in cima; se era stata archiviata
+          // viene riportata nella lista principale.
+          setChats(ensureSavedChat(savedChats));
+          setFlags((prev) =>
+            prev[SAVED_CHAT_ID]?.archive ? { ...prev, [SAVED_CHAT_ID]: { ...prev[SAVED_CHAT_ID], archive: false } } : prev,
+          );
         }
       }
       const rawCalls = localStorage.getItem("fc-calls");
@@ -1339,6 +1459,7 @@ function Home() {
         }
         if (typeof savedPrefs.autoBackup === "boolean") setAutoBackup(savedPrefs.autoBackup);
         if (typeof savedPrefs.autoBackupAt === "number") setAutoBackupAt(savedPrefs.autoBackupAt);
+        if (typeof savedPrefs.showMarket === "boolean") setShowMarket(savedPrefs.showMarket);
         const rawStats = localStorage.getItem("fc-stats");
         if (rawStats) {
           try {
@@ -1371,10 +1492,43 @@ function Home() {
   // Posizione in tempo reale: stessa cadenza, chiude le condivisioni scadute
   // (il messaggio resta nello storico come "terminata").
   // Silenzi con durata: stessa cadenza, riattiva l'audio delle chat scadute.
+  // Messaggi programmati: stessa cadenza, consegna quelli scaduti con il
+  // normale appendMine (testo + flag silent se era silenzioso).
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
       setFlags((prev) => sweepMutedFlags(prev, now));
+      const due = scheduledRef.current.filter((s) => s.at <= now);
+      if (due.length) {
+        const dueIds = new Set(due.map((s) => s.id));
+        setChats((prev) =>
+          prev.map((c) => {
+            const mine = due.filter((s) => s.chatId === c.id);
+            if (!mine.length) return c;
+            const msgs: Msg[] = mine.map((s) => ({
+              id: `sch-${s.id}`,
+              mine: true,
+              text: s.text,
+              silent: s.silent || undefined,
+              receipt: "sent",
+              fresh: true,
+              sentAt: now,
+              expiresAt: expiryFor(c),
+            }));
+            const last = msgs[msgs.length - 1];
+            return {
+              ...c,
+              messages: [...c.messages, ...msgs],
+              previewKey: undefined,
+              previewRaw: last.text,
+              timeRaw: t("today"),
+              timeKey: undefined,
+            };
+          }),
+        );
+        setScheduled((prev) => prev.filter((s) => !dueIds.has(s.id)));
+        if (due.some((s) => !s.silent)) feedback("out");
+      }
       setChats((prev) => {
         let changed = false;
         const next = prev.map((c) => {
@@ -1422,6 +1576,7 @@ function Home() {
         mediaQuality,
         autoBackup,
         autoBackupAt,
+        showMarket,
         notifMsg,
         notifGroup,
         notifCall,
@@ -1430,7 +1585,7 @@ function Home() {
         blocked,
       }),
     );
-  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
+  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
 
   const skipBalances = useRef(true);
   useEffect(() => {
@@ -1550,6 +1705,19 @@ function Home() {
       /* quota piena: la cronologia resta in memoria per la sessione */
     }
   }, [chats]);
+
+  const skipScheduled = useRef(true);
+  useEffect(() => {
+    if (skipScheduled.current) {
+      skipScheduled.current = false;
+      return;
+    }
+    try {
+      localStorage.setItem("fc-scheduled", JSON.stringify(scheduled));
+    } catch {
+      /* ignore */
+    }
+  }, [scheduled]);
 
   const skipCalls = useRef(true);
   useEffect(() => {
@@ -1699,6 +1867,24 @@ function Home() {
     );
   }
 
+  // Messaggi fissati in chat: max 3 per chat, in ordine di fissaggio.
+  function togglePinMessage(messageId: string) {
+    if (!active) return;
+    const chatId = active.id;
+    const current = active.pinned ?? [];
+    if (current.includes(messageId)) {
+      setChats((prev) =>
+        prev.map((c) => (c.id === chatId ? { ...c, pinned: (c.pinned ?? []).filter((id) => id !== messageId) } : c)),
+      );
+      return;
+    }
+    if (current.length >= 3) {
+      setToast(t("pinMsgLimit"));
+      return;
+    }
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, pinned: [...(c.pinned ?? []), messageId] } : c)));
+  }
+
   function markUnread(id: string) {
     setChats((prev) => prev.map((c) => (c.id === id ? { ...c, unread: Math.max(1, c.unread) } : c)));
   }
@@ -1812,6 +1998,44 @@ function Home() {
     feedback("out");
   }
 
+  // Messaggio programmato: va in coda, non viene inviato subito; il
+  // composer si svuota e la consegna avviene nell'intervallo di purge.
+  function scheduleMessage(text: string, at: number, silent: boolean) {
+    const clean = text.trim();
+    if (!clean || !active) return;
+    const item: ScheduledMsg = { id: `sch-${Date.now()}`, chatId: active.id, text: clean, at, silent: silent || undefined };
+    setScheduled((prev) => [...prev, item]);
+    setDraft("");
+    setReplyTo(null);
+    setEmojiOpen(false);
+    setAttachOpen(false);
+    setToast(t("scheduledSaved"));
+  }
+
+  function cancelScheduled(id: string) {
+    setScheduled((prev) => prev.filter((s) => s.id !== id));
+  }
+
+  // "Salva nei messaggi salvati": stessa logica di forwardTo, ma con
+  // destinazione fissa la chat con se stessi; l'originale resta dove è.
+  // Se la chat fosse stata eliminata in questa sessione, viene ricreata.
+  function saveToSaved(rawText: string) {
+    const text = rawText.trim();
+    if (!text) return;
+    const msg: Msg = { id: `sv-${Date.now()}`, mine: true, text, forwarded: true, receipt: "sent", fresh: true, sentAt: Date.now() };
+    bumpStats(true);
+    setChats((prev) => {
+      const next = prev.some((c) => c.id === SAVED_CHAT_ID) ? prev : [...prev, makeSavedChat()];
+      return next.map((c) =>
+        c.id === SAVED_CHAT_ID
+          ? { ...c, messages: [...c.messages, msg], previewRaw: text, previewKey: undefined, timeRaw: t("today"), timeKey: undefined }
+          : c,
+      );
+    });
+    setToast(t("savedMsgToast"));
+    feedback("out");
+  }
+
   function openChat(id: string) {
     if (blocked.includes(id)) {
       setToast(t("prefBlocked"));
@@ -1901,16 +2125,19 @@ function Home() {
   }
 
   function lineOf(m: Msg) {
+    if (m.spoiler) return t("spoilerLabel");
     if (m.pay) return m.note ? `${t("fulgorSent")}. ${m.pay} — ${m.note}` : `${t("fulgorSent")}. ${m.pay}`;
     if (m.request) return `${t("requestTitle")}: ${fmtUnits(m.request.amountUnits)} ${TICKERS[m.request.coin]}`;
     if (m.split) return `${t("splitExpense")}: ${m.split.description} · ${fmtUnits(m.split.totalUnits)} ${TICKERS[m.split.coin]}`;
     if (m.pot)
       return `${t("potTitle")}: ${m.pot.name} · ${fmtUnits(m.pot.contributions.reduce((sum, c) => sum + c.units, 0))} ${TICKERS[m.pot.coin]}`;
+    if (m.gift) return `${t("giftTitle")}: ${fmtUnits(m.gift.amountUnits)} ${TICKERS[m.gift.coin]}`;
     if (m.kind === "photo") return t("sentPhoto");
     if (m.kind === "sticker") return t("sentSticker");
     if (m.kind === "gif") return t("sentGif");
     if (m.kind === "video") return t("sentVideo");
     if (m.kind === "mini") return t("sentMini");
+    if (m.kind === "videomsg") return t("sentVideomsg");
     if (m.kind === "voice") return t("sentVoice");
     if (m.secret) return t("privateOn");
     return m.text ?? (m.key ? t(m.key) : "");
@@ -2010,7 +2237,8 @@ function Home() {
         return c;
       }),
     );
-    feedback("out");
+    // I messaggi silenziosi arrivano senza notifica né suono.
+    if (!next.silent) feedback("out");
   }
 
   function deleteMessage(messageId: string) {
@@ -2113,7 +2341,7 @@ function Home() {
     });
   }
 
-  async function sendMessage() {
+  async function sendMessage(silent = false) {
     const text = draft.trim();
     if (!text || !active || thinking) return;
     if (active.group && active.sendMode === "admins" && !isGroupAdmin(active)) return;
@@ -2132,8 +2360,17 @@ function Home() {
           { role: "user" as const, content: text },
         ]
       : [];
-    appendMine({ text, replyTo: replyTo ?? undefined }, undefined, text);
+    // Menzioni @ nei gruppi: salvo gli id dei membri citati nel testo.
+    const mentionIds = active.group
+      ? mentionIdsInText(text, groupMembers(active, chats.filter((c) => !c.group && !c.agent), meName, t))
+      : [];
+    appendMine(
+      { text, silent: silent || undefined, replyTo: replyTo ?? undefined, mentions: mentionIds.length ? mentionIds : undefined, spoiler: spoilerOn || undefined },
+      undefined,
+      spoilerOn ? t("spoilerLabel") : text,
+    );
     setDraft("");
+    setSpoilerOn(false);
     setReplyTo(null);
     setEmojiOpen(false);
     setAttachOpen(false);
@@ -2206,6 +2443,61 @@ function Home() {
   }
 
   function confirmSend(method: string) {
+    // Pagamento di persona via QR: la conferma biometrica è già avvenuta.
+    // Stessi controlli dell'invio normale: saldo disponibile e limite per invio.
+    if (pendingQrPay) {
+      const pay = pendingQrPay;
+      setPendingQrPay(null);
+      setBioOpen(false);
+      const available = books[pay.coin];
+      if (!pay.units || pay.units > available) {
+        setToast(t("insufficient"));
+        return;
+      }
+      if (pay.coin === "fulgor" && pay.units > spendMax * COIN) {
+        setToast(t("prefLimit", { n: spendMax }));
+        return;
+      }
+      deductCoin(pay.coin, pay.units);
+      setToast(`${t("confirmed")} · ${method}`);
+      return;
+    }
+    // Regalo con biglietto: la conferma biometrica è già avvenuta. Il regalo
+    // è un pagamento normale: addebito all'invio, il mittente vede la carta già aperta.
+    if (pendingGift) {
+      const gift = pendingGift;
+      setPendingGift(null);
+      setBioOpen(false);
+      const available = books[gift.coin];
+      if (!gift.units || gift.units > available) {
+        setToast(t("insufficient"));
+        return;
+      }
+      if (gift.coin === "fulgor" && gift.units > spendMax * COIN) {
+        setToast(t("prefLimit", { n: spendMax }));
+        return;
+      }
+      deductCoin(gift.coin, gift.units);
+      if (active) {
+        const msg: Msg = {
+          id: `gift-${Date.now()}`,
+          mine: true,
+          gift: { coin: gift.coin, amountUnits: gift.units, design: gift.design, message: gift.message, opened: true },
+          receipt: "sent",
+          fresh: true,
+          sentAt: Date.now(),
+        };
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === active.id
+              ? { ...c, messages: [...c.messages, msg], previewKey: undefined, previewRaw: `${t("giftTitle")}: ${fmtUnits(gift.units)} ${TICKERS[gift.coin]}`, timeRaw: t("today") }
+              : c,
+          ),
+        );
+      }
+      setToast(`${t("confirmed")} · ${method}`);
+      return;
+    }
     // Conversione con la Carta Fulgor sopra i 100 €: la conferma biometrica è già avvenuta.
     if (pendingConvert) {
       const conv = pendingConvert;
@@ -2323,6 +2615,24 @@ function Home() {
     if (res.reason === "unavailable") setToast(t("bioUnavailable"));
     else if (res.reason === "cancelled") setToast(t("bioCancelled"));
     else setToast(t("bioFailed"));
+  }
+
+  // Pagamento di persona via QR: dal foglio di conferma, controlla saldo e
+  // limite per invio, poi apre la conferma biometrica (come l'invio normale).
+  function confirmQrPay(units: number) {
+    if (!qrConfirm) return;
+    const pay = { addr: qrConfirm.addr, coin: qrConfirm.coin, units };
+    if (!units || units > books[pay.coin]) {
+      setToast(t("insufficient"));
+      return;
+    }
+    if (pay.coin === "fulgor" && units > spendMax * COIN) {
+      setToast(t("prefLimit", { n: spendMax }));
+      return;
+    }
+    setPendingQrPay(pay);
+    setQrConfirm(null);
+    setBioOpen(true);
   }
 
   // Richiesta di pagamento in arrivo: controlla saldo e limite, poi apre la conferma biometrica.
@@ -2492,6 +2802,27 @@ function Home() {
 
   function closePot(messageId: string) {
     patchMessage(messageId, (m) => (m.pot ? { ...m, pot: { ...m.pot, closed: true } } : m));
+  }
+
+  // Regalo con biglietto: stessi controlli dell'invio normale (saldo e limite
+  // per invio), poi apre la conferma biometrica; l'addebito avviene in confirmSend.
+  function sendGift(gift: { coin: CoinId; units: number; design: GiftDesign; message: string }) {
+    const available = books[gift.coin];
+    if (!gift.units || gift.units > available) {
+      setToast(t("insufficient"));
+      return;
+    }
+    if (gift.coin === "fulgor" && gift.units > spendMax * COIN) {
+      setToast(t("prefLimit", { n: spendMax }));
+      return;
+    }
+    setPendingGift(gift);
+    setBioOpen(true);
+  }
+
+  // Il destinatario apre la carta chiusa: da quel momento importo e messaggio sono visibili.
+  function openGift(messageId: string) {
+    patchMessage(messageId, (m) => (m.gift && !m.gift.opened ? { ...m, gift: { ...m.gift, opened: true } } : m));
   }
 
   // Reazione a un post del canale: conta per emoji, la mia reazione si può togliere o cambiare.
@@ -2806,6 +3137,7 @@ function Home() {
           agentClip={SKINS.find((item) => item.id === skinId)?.clip}
           presence={lastSeen !== "nobody"}
           mePhoto={mePhoto}
+          meName={meName}
           flags={flags}
           onFlag={toggleFlag}
           onUnread={markUnread}
@@ -2816,6 +3148,8 @@ function Home() {
             setActiveCommunityId(null);
             setScreen("community");
           }}
+          showMarket={showMarket}
+          onOpenMarket={() => setMarketOpen(true)}
           lockedChatIds={lockedChatIds}
           lockedUnlocked={lockedUnlocked}
           onRequestLockedFolder={requestLockedFolder}
@@ -2849,6 +3183,8 @@ function Home() {
           chat={active}
           draft={draft}
           setDraft={setDraft}
+          spoilerOn={spoilerOn}
+          setSpoilerOn={setSpoilerOn}
           emojiOpen={emojiOpen}
           setEmojiOpen={setEmojiOpen}
           onBack={() => {
@@ -2857,6 +3193,10 @@ function Home() {
             setScreen("chats");
           }}
           onSend={sendMessage}
+          onSendSilent={() => void sendMessage(true)}
+          onSchedule={scheduleMessage}
+          scheduled={scheduled.filter((s) => s.chatId === active.id)}
+          onCancelScheduled={cancelScheduled}
           onPay={() => {
             setSendBack("thread");
             setAttachOpen(false);
@@ -2888,7 +3228,9 @@ function Home() {
                     ? "sentPhoto"
                     : kind === "video"
                       ? "sentVideo"
-                      : kind === "mini"
+                      : kind === "videomsg"
+                        ? "sentVideomsg"
+                        : kind === "mini"
                         ? "sentMini"
                         : kind === "sticker"
                           ? "sentSticker"
@@ -2938,16 +3280,20 @@ function Home() {
           onPayShare={splitPayShare}
           onContribute={contributeToPot}
           onPotClose={closePot}
+          onSendGift={sendGift}
+          onOpenGift={openGift}
           meName={meName}
-          allContacts={chats.filter((c) => !c.group && !c.agent)}
+          allContacts={chats.filter((c) => !c.group && !c.agent && !c.saved)}
           replyTo={replyTo}
           onReply={setReplyTo}
           onForward={setForwardText}
+          onSaveToSaved={saveToSaved}
           onReact={(id, emoji) => patchMessage(id, (m) => ({ ...m, reaction: emoji || undefined }))}
           onChannelReact={toggleChannelReaction}
           channelFollow={channelFollow}
           onToggleChannelFollow={() => setChannelFollow((v) => !v)}
           onStar={(id) => patchMessage(id, (m) => ({ ...m, starred: !m.starred }))}
+          onPinMessage={togglePinMessage}
           pulse={pulse}
           skin={active.agent ? SKINS.find((item) => item.id === skinId)?.src : undefined}
           clip={active.agent ? SKINS.find((item) => item.id === skinId)?.clip : undefined}
@@ -2982,9 +3328,10 @@ function Home() {
           onToggleBlock={() => setBlocked((prev) => (prev.includes(active.id) ? prev.filter((item) => item !== active.id) : [...prev, active.id]))}
           isChatLocked={lockedChatIds.includes(active.id)}
           onToggleChatLock={() => toggleLockedChat(active.id)}
-          mediaCount={active.messages.filter((m) => m.kind === "photo" || m.kind === "video" || m.kind === "mini" || m.kind === "gif" || m.kind === "sticker").length}
+          mediaCount={active.messages.filter((m) => m.kind === "photo" || m.kind === "video" || m.kind === "mini" || m.kind === "videomsg" || m.kind === "gif" || m.kind === "sticker").length}
           starredCount={active.messages.filter((m) => m.starred && !m.removed && !m.deletedForMe).length}
           onStarred={() => setScreen("starred")}
+          onExport={() => downloadChatExport(active, t)}
           allContacts={chats.filter((c) => !c.group && !c.agent)}
           isAdmin={isGroupAdmin(active)}
           onDescription={setGroupDescription}
@@ -3042,10 +3389,33 @@ function Home() {
             setPrefsPage("receive");
             setScreen("prefs");
           }}
+          onShowQr={() => setQrShowOpen(true)}
+          onScanQr={() => setQrScanOpen(true)}
           onBackup={() => setBackupOpen(true)}
         />
       )}
       {backupOpen && <WalletBackupSheet t={t} address={address} onClose={() => setBackupOpen(false)} />}
+      {qrShowOpen && <QrShowSheet t={t} address={address} onClose={() => setQrShowOpen(false)} />}
+      {qrScanOpen && (
+        <QrScanScreen
+          t={t}
+          onClose={() => setQrScanOpen(false)}
+          onScanned={(parsed) => {
+            setQrScanOpen(false);
+            setQrConfirm(parsed);
+          }}
+        />
+      )}
+      {qrConfirm && (
+        <QrConfirmSheet
+          t={t}
+          pay={qrConfirm}
+          available={books[qrConfirm.coin]}
+          spendMax={spendMax}
+          onClose={() => setQrConfirm(null)}
+          onConfirm={confirmQrPay}
+        />
+      )}
       {screen === "send" && (
         <SendScreen
           t={t}
@@ -3194,6 +3564,8 @@ function Home() {
             setScreen("store");
           }}
           onBackup={() => setScreen("backup")}
+          showMarket={showMarket}
+          onToggleMarket={setShowMarket}
           name={meName}
           photo={mePhoto}
           onProfile={() => {
@@ -3433,6 +3805,7 @@ function Home() {
           onSeen={(id) => setStatuses((prev) => prev.map((item) => (item.id === id ? { ...item, seen: true } : item)))}
         />
       )}
+      {marketOpen && <MarketSheet t={t} onClose={() => setMarketOpen(false)} />}
       {statusOpen && (
         <StatusComposer
           t={t}
@@ -3563,7 +3936,7 @@ function Home() {
                 {t("fingerprint")}
               </button>
             </div>
-            <button className="mt-3 h-11 w-full text-sm text-muted" onClick={() => { setBioOpen(false); setPendingSkin(null); setPendingPay(null); }}>
+            <button className="mt-3 h-11 w-full text-sm text-muted" onClick={() => { setBioOpen(false); setPendingSkin(null); setPendingPay(null); setPendingQrPay(null); setPendingGift(null); }}>
               {t("cancel")}
             </button>
           </div>
@@ -3594,7 +3967,13 @@ function Home() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {chats.filter((c) => c.id !== activeId && !flags[c.id]?.archive).map((c) => (
                 <button key={c.id} className="flex w-full items-center gap-3 px-4 py-3 text-start" onClick={() => forwardTo(c.id)}>
-                  <Avatar initials={c.initials} av={c.av} />
+                  {c.saved ? (
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-accent text-ink">
+                      <Bookmark size={22} />
+                    </span>
+                  ) : (
+                    <Avatar initials={c.initials} av={c.av} />
+                  )}
                   <span className="truncate font-medium">{nameOf(c, t)}</span>
                 </button>
               ))}
@@ -3627,7 +4006,7 @@ function fileExt(kind: MediaKind, url: string) {
   if (kind === "photo") return "jpg";
   if (kind === "gif" || url.includes(".gif")) return "gif";
   if (kind === "sticker") return url.includes(".gif") ? "gif" : "png";
-  if (kind === "video" || kind === "mini") return "mp4";
+  if (kind === "video" || kind === "mini" || kind === "videomsg") return "mp4";
   return "webm";
 }
 
@@ -3721,6 +4100,7 @@ function plainOf(m: Msg, t: (k: CopyKey) => string) {
   if (m.kind === "photo") return t("sentPhoto");
   if (m.kind === "video") return t("sentVideo");
   if (m.kind === "mini") return t("sentMini");
+  if (m.kind === "videomsg") return t("sentVideomsg");
   if (m.kind === "voice") return t("sentVoice");
   if (m.kind === "gif") return t("sentGif");
   if (m.kind === "sticker") return t("stickers");
@@ -3732,6 +4112,7 @@ function plainOf(m: Msg, t: (k: CopyKey) => string) {
   if (m.request) return `${t("requestTitle")}: ${fmtUnits(m.request.amountUnits)} ${TICKERS[m.request.coin]}`;
   if (m.split) return m.split.description;
   if (m.pot) return m.pot.name;
+  if (m.gift) return `${t("giftTitle")}: ${fmtUnits(m.gift.amountUnits)} ${TICKERS[m.gift.coin]}`;
   if (m.secret) return "••••";
   return m.text ?? (m.key ? t(m.key) : "");
 }
@@ -3740,8 +4121,118 @@ function nameOf(chat: Chat, t: (k: CopyKey) => string) {
   return chat.nameKey ? t(chat.nameKey) : (chat.name ?? "");
 }
 
+// Esporta chat: una riga per messaggio — [data ora] Mittente: contenuto.
+// Contenuti mai esportati: view-once (mai, nemmeno prima di aprirli), messaggi
+// eliminati per tutti ed effimeri scaduti diventano solo la riga
+// "Messaggio non disponibile"; i media diventano etichette [Foto]/[Video]/
+// [Audio]/[Documento], i pagamenti una riga con l'importo. I messaggi
+// eliminati per me non compaiono affatto (come in visibleMessages).
+function exportLineOf(m: Msg, t: (k: CopyKey) => string): string {
+  if (m.viewOnce || m.removed || (m.expiresAt && m.expiresAt <= Date.now())) return t("replyUnavailable");
+  if (m.pay) return `${t("fulgorSent")}: ${m.pay}${m.note ? ` — “${m.note}”` : ""}`;
+  if (m.gift) return `${t("giftTitle")}: ${fmtUnits(m.gift.amountUnits)} ${TICKERS[m.gift.coin]}${m.gift.message ? ` — “${m.gift.message}”` : ""}`;
+  const caption = m.text ? ` ${m.text}` : "";
+  if (m.kind === "photo") return `[${t("sentPhoto")}]${caption}`;
+  if (m.kind === "video" || m.kind === "mini") return `[${t("sentVideo")}]${caption}`;
+  if (m.kind === "videomsg") return `[${t("sentVideomsg")}]${caption}`;
+  if (m.kind === "voice") return `[${t("exportAudio")}]${caption}`;
+  if (m.kind === "doc") return `[${t("sentDoc")}]${m.fileName ? ` ${m.fileName}` : ""}${caption}`;
+  return plainOf(m, t);
+}
+
+function exportStamp(ts: number | undefined): string {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  const date = d.toLocaleDateString([], { day: "2-digit", month: "2-digit", year: "numeric" });
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${date} ${time}`;
+}
+
+function buildChatExport(chat: Chat, t: (k: CopyKey, vars?: Record<string, string | number>) => string): string {
+  const lines = chat.messages
+    .filter((m) => !m.deletedForMe)
+    .map((m) => `[${exportStamp(m.sentAt)}] ${m.mine ? t("splitYou") : nameOf(chat, t)}: ${exportLineOf(m, t)}`);
+  return [`${nameOf(chat, t)}`, t("exportedAt", { date: exportStamp(Date.now()) }), "", ...lines].join("\n");
+}
+
+function exportFileName(chat: Chat, t: (k: CopyKey) => string): string {
+  const base =
+    nameOf(chat, t)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "chat";
+  return `fulgorchat-${base}.txt`;
+}
+
+function downloadChatExport(chat: Chat, t: (k: CopyKey, vars?: Record<string, string | number>) => string): void {
+  const blob = new Blob([buildChatExport(chat, t)], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = exportFileName(chat, t);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+// Menzioni @ nei gruppi: membri menzionabili = io (ME_ID) + memberIds della chat.
+// Il nome visualizzato è quello del contatto; per me è meName.
+type MemberRef = { id: string; name: string; initials: string; av: string };
+
+function groupMembers(chat: Chat, allContacts: Chat[], meName: string, t: (k: CopyKey) => string): MemberRef[] {
+  const list: MemberRef[] = [{ id: ME_ID, name: meName, initials: meName.slice(0, 2).toUpperCase() || "TU", av: "av-0" }];
+  for (const id of chat.memberIds ?? []) {
+    const c = allContacts.find((x) => x.id === id);
+    if (!c) continue;
+    list.push({ id, name: nameOf(c, t), initials: c.initials, av: c.av });
+  }
+  return list;
+}
+
+function escapeRegExp(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Id dei membri menzionati nel testo: "@Nome" seguito da fine testo, spazio o
+// punteggiatura. Funziona anche sui messaggi salvati prima, che non hanno
+// ancora il campo `mentions`.
+function mentionIdsInText(text: string, members: MemberRef[]): string[] {
+  const ids: string[] = [];
+  for (const m of members) {
+    if (!m.name) continue;
+    if (new RegExp(`@${escapeRegExp(m.name)}(?![\\w])`, "i").test(text)) ids.push(m.id);
+  }
+  return ids;
+}
+
+// Testo con le menzioni @Nome evidenziate (oro e grassetto). Se non ci sono
+// membri noti, restituisce il testo così com'è.
+function MentionText({ text, members }: { text: string; members: MemberRef[] }) {
+  const names = members.map((m) => m.name).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!text || names.length === 0) return <>{text}</>;
+  const re = new RegExp(`@(${names.map(escapeRegExp).join("|")})(?![\\w])`, "gi");
+  const parts: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    parts.push(
+      <span key={key++} className="font-bold text-accent">
+        {m[0]}
+      </span>,
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
 function makeReplyRef(m: Msg, sender: string, t: (k: CopyKey) => string): ReplyRef {
-  return { id: m.id, sender, snippet: plainOf(m, t), kind: m.pay ? "pay" : (m.kind ?? "text") };
+  return { id: m.id, sender, snippet: m.spoiler ? t("spoilerLabel") : plainOf(m, t), kind: m.pay ? "pay" : (m.kind ?? "text") };
 }
 
 // L'originale citato è ancora lì e leggibile? No se eliminato (per tutti o per
@@ -4065,6 +4556,112 @@ function StatusComposer({
   );
 }
 
+// Mercato crypto: listino live (prime 20 per capitalizzazione) dall'API pubblica
+// di CoinGecko, senza chiave. CoinMarketCap non si lascia incorporare in un
+// iframe (X-Frame-Options: SAMEORIGIN + CSP frame-ancestors 'self'), quindi il
+// foglio mostra il listino qui dentro e rimanda al sito con window.open.
+type MarketCoin = {
+  id: string;
+  name: string;
+  symbol: string;
+  image?: string;
+  current_price: number;
+  price_change_percentage_24h: number | null;
+};
+const MARKET_URL =
+  "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=20&page=1&sparkline=false&price_change_percentage=24h";
+
+function MarketSheet({ t, onClose }: { t: (k: CopyKey) => string; onClose: () => void }) {
+  const [coins, setCoins] = useState<MarketCoin[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(false);
+    try {
+      const res = await fetch(MARKET_URL);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as MarketCoin[];
+      setCoins(Array.isArray(data) ? data : []);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const fmtPrice = (p: number) =>
+    p >= 1
+      ? p.toLocaleString("en-US", { style: "currency", currency: "USD" })
+      : p.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 6 });
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-bg">
+      <header className="flex shrink-0 items-center gap-2 px-2 pt-2 pb-2">
+        <h1 className="min-w-0 flex-1 truncate px-2 text-xl font-semibold">{t("marketTitle")}</h1>
+        <button
+          type="button"
+          className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-raised text-fg"
+          onClick={onClose}
+          aria-label={t("voiceClose")}
+        >
+          <X size={28} />
+        </button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        {loading && <p className="py-8 text-center text-sm text-muted">{t("marketLoading")}</p>}
+        {!loading && error && (
+          <div className="py-8 text-center">
+            <p className="text-sm text-muted">{t("marketError")}</p>
+            <button type="button" className="mt-4 h-11 rounded-full bg-accent px-5 text-sm font-semibold text-ink" onClick={() => void load()}>
+              {t("marketRetry")}
+            </button>
+          </div>
+        )}
+        {!loading && !error && coins && (
+          <>
+            <div className="flex items-center gap-3 border-b border-line py-2 text-xs font-semibold text-muted">
+              <span className="w-6 text-center">#</span>
+              <span className="flex-1">{t("marketName")}</span>
+              <span className="w-24 text-right">{t("marketPrice")}</span>
+              <span className="w-16 text-right">{t("market24h")}</span>
+            </div>
+            {coins.map((c, i) => {
+              const change = c.price_change_percentage_24h ?? 0;
+              return (
+                <div key={c.id} className="flex items-center gap-3 border-b border-line py-2.5">
+                  <span className="w-6 text-center text-xs text-muted">{i + 1}</span>
+                  {c.image ? <img src={c.image} alt="" className="h-7 w-7 shrink-0 rounded-full" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{c.name}</span>
+                    <span className="block text-xs text-muted">{c.symbol.toUpperCase()}</span>
+                  </span>
+                  <span className="w-24 text-right text-sm font-medium tabular-nums">{fmtPrice(c.current_price)}</span>
+                  <span className={`w-16 text-right text-sm font-medium tabular-nums ${change >= 0 ? "text-[#22c55e]" : "text-danger"}`}>
+                    {change >= 0 ? "+" : ""}
+                    {change.toFixed(2)}%
+                  </span>
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+      <div className="shrink-0 border-t border-line px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <button
+          type="button"
+          className="h-12 w-full rounded-full bg-accent text-sm font-semibold text-ink"
+          onClick={() => window.open("https://coinmarketcap.com", "_blank", "noopener")}
+        >
+          {t("marketOpenCmc")}
+        </button>
+        <p className="mt-2 text-center text-xs leading-relaxed text-muted">{t("marketCmcNote")}</p>
+      </div>
+    </div>
+  );
+}
+
 function Chats({
   t,
   query,
@@ -4081,6 +4678,7 @@ function Chats({
   agentClip,
   presence = true,
   mePhoto,
+  meName,
   flags,
   onFlag,
   onUnread,
@@ -4088,6 +4686,8 @@ function Chats({
   channelFollow,
   onToggleChannelFollow,
   onOpenCommunity,
+  showMarket,
+  onOpenMarket,
   lockedChatIds,
   lockedUnlocked,
   onRequestLockedFolder,
@@ -4108,6 +4708,7 @@ function Chats({
   agentClip?: string;
   presence?: boolean;
   mePhoto?: string;
+  meName: string;
   flags: Record<string, ChatFlag>;
   onFlag: (id: string, key: keyof ChatFlag) => void;
   onUnread: (id: string) => void;
@@ -4115,6 +4716,8 @@ function Chats({
   channelFollow: boolean;
   onToggleChannelFollow: () => void;
   onOpenCommunity: () => void;
+  showMarket: boolean;
+  onOpenMarket: () => void;
   lockedChatIds: string[];
   lockedUnlocked: boolean;
   onRequestLockedFolder: () => void;
@@ -4141,8 +4744,10 @@ function Chats({
   const menuAt = useRef(0);
   const channel = chats.find((c) => c.channel);
   const listed = useMemo(() => {
-    // Fissate in cima, in ordine di fissaggio (pinAt crescente); poi le altre.
+    // "Messaggi salvati" sempre in cima; poi il canale, poi le fissate in
+    // ordine di fissaggio (pinAt crescente); poi le altre.
     const byPin = (a: Chat, b: Chat) =>
+      Number(Boolean(b.saved)) - Number(Boolean(a.saved)) ||
       Number(Boolean(b.channel)) - Number(Boolean(a.channel)) ||
       Number(Boolean(flags[b.id]?.pin)) - Number(Boolean(flags[a.id]?.pin)) ||
       (flags[a.id]?.pinAt ?? Infinity) - (flags[b.id]?.pinAt ?? Infinity);
@@ -4268,6 +4873,13 @@ function Chats({
           <span className="flex-1 font-medium">{t("community")}</span>
           <ChevronRight size={16} className="text-faint" />
         </button>
+        {showMarket && (
+          <button className="flex w-full items-center gap-3 px-4 py-3 text-start text-accent" onClick={onOpenMarket} aria-label={t("marketTitle")}>
+            <TrendingUp size={18} />
+            <span className="flex-1 font-medium">{t("marketLabel")}</span>
+            <ChevronRight size={16} className="text-faint" />
+          </button>
+        )}
         {chats.some((c) => flags[c.id]?.archive && !lockedChatIds.includes(c.id)) && (
           <button className="flex w-full items-center gap-3 px-4 py-3 text-start text-accent" onClick={() => { setShowArchive((v) => !v); setShowLocked(false); }}>
             <Archive size={18} />
@@ -4332,7 +4944,13 @@ function Chats({
             }}
           >
             <span className="relative">
-              <Avatar initials={c.initials} av={c.av} skin={c.agent ? agentSkin : (c.photo ?? undefined)} clip={c.agent ? agentClip : undefined} />
+              {c.saved ? (
+                <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-accent text-ink">
+                  <Bookmark size={22} />
+                </span>
+              ) : (
+                <Avatar initials={c.initials} av={c.av} skin={c.agent ? agentSkin : (c.photo ?? undefined)} clip={c.agent ? agentClip : undefined} />
+              )}
               {presence && visiblePresence(c) !== "offline" && (
                 <span
                   className={`absolute end-0 bottom-0 h-3 w-3 rounded-full ring-2 ring-bg ${visiblePresence(c) === "online" ? "bg-online" : visiblePresence(c) === "away" ? "bg-accent" : "bg-danger"}`}
@@ -4377,6 +4995,21 @@ function Chats({
                 {c.unread}
               </span>
             )}
+            {(() => {
+              // Badge "@": l'ultimo messaggio del gruppo menziona me.
+              if (!c.group) return null;
+              const last = [...c.messages].reverse().find((m) => !m.deletedForMe && !m.removed);
+              if (!last) return null;
+              const mentioned =
+                last.mentions?.includes(ME_ID) ||
+                mentionIdsInText(last.text ?? (last.key ? t(last.key) : ""), groupMembers(c, chats.filter((x) => !x.group && !x.agent), meName, t)).includes(ME_ID);
+              if (!mentioned) return null;
+              return (
+                <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent/20 px-1 text-xs font-bold text-accent" title={t("mentionYou")}>
+                  @
+                </span>
+              );
+            })()}
           </button>
         ))}
         {!channelFollow && channel && (
@@ -4516,15 +5149,81 @@ function Chats({
   );
 }
 
+// Regalo con biglietto: disegni semplici in CSS/SVG, oro su scuro, uno per occasione.
+const GIFT_DESIGNS: Record<GiftDesign, { label: CopyKey; bg: string; ring: string; icon: "birthday" | "thanks" | "love" }> = {
+  birthday: { label: "giftBirthday", bg: "from-[#3a2c10] via-[#241c0c] to-[#171208]", ring: "border-accent/70", icon: "birthday" },
+  thanks: { label: "giftThanks", bg: "from-[#12281f] via-[#0f1f1a] to-[#0d130f]", ring: "border-[#7fc8a9]/60", icon: "thanks" },
+  love: { label: "giftLove", bg: "from-[#33121f] via-[#22101a] to-[#180d12]", ring: "border-[#e78ba7]/60", icon: "love" },
+};
+
+function GiftDesignIcon({ design, size = 20 }: { design: GiftDesign; size?: number }) {
+  if (design === "birthday") return <Cake size={size} />;
+  if (design === "thanks") return <HandHeart size={size} />;
+  return <Heart size={size} />;
+}
+
+// Carta regalo in chat. Chiusa (destinatario, non ancora aperta): busta dorata,
+// solo "Regalo" e l'invito ad aprirla — importo e messaggio restano nascosti.
+// Aperta (o mittente): disegno, importo e messaggio, con animazione di apertura.
+function GiftCard({
+  m,
+  t,
+  onOpen,
+}: {
+  m: Msg;
+  t: (k: CopyKey, v?: Record<string, string | number>) => string;
+  onOpen: (messageId: string) => void;
+}) {
+  const gift = m.gift!;
+  const design = GIFT_DESIGNS[gift.design] ?? GIFT_DESIGNS.birthday;
+  const opened = m.mine || gift.opened;
+  if (!opened) {
+    return (
+      <button
+        type="button"
+        aria-label={t("giftTapToOpen")}
+        onClick={() => onOpen(m.id)}
+        className={`block w-full rounded-2xl border bg-gradient-to-br p-4 text-left text-fg transition-transform duration-300 hover:scale-[1.02] active:scale-[0.98] ${design.bg} ${design.ring}`}
+      >
+        <span className="flex items-center justify-center gap-2 text-sm font-semibold text-accent">
+          <Gift size={18} /> {t("giftTitle")}
+        </span>
+        <span className="mt-3 grid place-items-center">
+          <span className="grid h-16 w-16 place-items-center rounded-full border border-accent/50 bg-black/30 text-accent">
+            <GiftDesignIcon design={gift.design} size={28} />
+          </span>
+        </span>
+        <span className="mt-3 block text-center text-xs opacity-70">{t("giftTapToOpen")}</span>
+      </button>
+    );
+  }
+  return (
+    <div className={`gift-open w-full rounded-2xl border bg-gradient-to-br p-4 text-fg ${design.bg} ${design.ring}`}>
+      <span className="flex items-center gap-2 text-sm font-semibold text-accent">
+        <GiftDesignIcon design={gift.design} size={18} /> {t("giftTitle")} · {t(design.label)}
+      </span>
+      <span className="mt-2 block text-center text-xl font-bold tracking-wide">{fmtUnits(gift.amountUnits)} {TICKERS[gift.coin]}</span>
+      {gift.message && <span className="mt-2 block text-center text-sm italic opacity-90">“{gift.message}”</span>}
+      <span className="mt-2 block text-center text-xs opacity-60">{m.mine ? t("giftSentLabel") : t("giftReceivedLabel")}</span>
+    </div>
+  );
+}
+
 function Thread({
   t,
   chat,
   draft,
   setDraft,
+  spoilerOn,
+  setSpoilerOn,
   emojiOpen,
   setEmojiOpen,
   onBack,
   onSend,
+  onSendSilent,
+  onSchedule,
+  scheduled,
+  onCancelScheduled,
   onPay,
   onCall,
   onVideo,
@@ -4557,16 +5256,20 @@ function Thread({
   onPayShare,
   onContribute,
   onPotClose,
+  onSendGift,
+  onOpenGift,
   meName,
   allContacts,
   replyTo,
   onReply,
   onForward,
+  onSaveToSaved,
   onReact,
   onChannelReact,
   channelFollow,
   onToggleChannelFollow,
   onStar,
+  onPinMessage,
   pulse,
   skin,
   clip,
@@ -4578,10 +5281,16 @@ function Thread({
   chat: Chat;
   draft: string;
   setDraft: (v: string) => void;
+  spoilerOn: boolean;
+  setSpoilerOn: (v: boolean) => void;
   emojiOpen: boolean;
   setEmojiOpen: (v: boolean) => void;
   onBack: () => void;
   onSend: () => void;
+  onSendSilent: () => void;
+  onSchedule: (text: string, at: number, silent: boolean) => void;
+  scheduled: ScheduledMsg[];
+  onCancelScheduled: (id: string) => void;
   onPay: () => void;
   onCall: () => void;
   onVideo: () => void;
@@ -4614,16 +5323,20 @@ function Thread({
   onPayShare: (messageId: string) => void;
   onContribute: (messageId: string, units: number) => void;
   onPotClose: (messageId: string) => void;
+  onSendGift: (gift: { coin: CoinId; units: number; design: GiftDesign; message: string }) => void;
+  onOpenGift: (messageId: string) => void;
   meName: string;
   allContacts: Chat[];
   replyTo: ReplyRef | null;
   onReply: (ref: ReplyRef | null) => void;
   onForward: (text: string) => void;
+  onSaveToSaved: (text: string) => void;
   onReact: (messageId: string, emoji: string) => void;
   onChannelReact: (messageId: string, emoji: string) => void;
   channelFollow: boolean;
   onToggleChannelFollow: () => void;
   onStar: (messageId: string) => void;
+  onPinMessage: (messageId: string) => void;
   pulse?: number;
   skin?: string;
   clip?: string;
@@ -4633,19 +5346,21 @@ function Thread({
 }) {
   const shown = visiblePresence(chat);
   const canWrite = (!chat.group || chat.sendMode !== "admins" || isGroupAdmin(chat)) && !chat.channel;
-  const status = chat.agent
-    ? thinking
-      ? t("agentThinking")
-      : t("agentStatus")
-    : chat.channel
-      ? t("channelLabel")
-      : chat.private
-        ? t("privateChat")
-        : chat.group
-          ? t("members", { n: chat.members ?? 0 })
-          : !seePresence
-            ? ""
-            : presenceText(shown, t) || t("seenRecent");
+  const status = chat.saved
+    ? ""
+    : chat.agent
+      ? thinking
+        ? t("agentThinking")
+        : t("agentStatus")
+      : chat.channel
+        ? t("channelLabel")
+        : chat.private
+          ? t("privateChat")
+          : chat.group
+            ? t("members", { n: chat.members ?? 0 })
+            : !seePresence
+              ? ""
+              : presenceText(shown, t) || t("seenRecent");
   const photoRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLInputElement>(null);
   const miniRef = useRef<HTMLInputElement>(null);
@@ -4665,6 +5380,18 @@ function Thread({
   const [canceling, setCanceling] = useState(false);
   const [lift, setLift] = useState(0);
   const [elapsed, setElapsed] = useState(0);
+  // Video messaggio tondo: foglio di registrazione con anteprima live.
+  const [vmOpen, setVmOpen] = useState(false);
+  const [vmRecording, setVmRecording] = useState(false);
+  const [vmElapsed, setVmElapsed] = useState(0);
+  const [vmDenied, setVmDenied] = useState(false);
+  const [vmReady, setVmReady] = useState(false);
+  const [vmPreview, setVmPreview] = useState<string | null>(null);
+  const vmStream = useRef<MediaStream | null>(null);
+  const vmRecRef = useRef<MediaRecorder | null>(null);
+  const vmChunks = useRef<Blob[]>([]);
+  const vmStarted = useRef(0);
+  const vmLiveRef = useRef<HTMLVideoElement>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceDenied, setVoiceDenied] = useState(false);
   const [shareNote, setShareNote] = useState("");
@@ -4673,6 +5400,9 @@ function Thread({
   const bootStream = useRef<MediaStream | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [actionId, setActionId] = useState<string | null>(null);
+  // Spoiler: id dei messaggi spoiler già rivelati con un tap (solo locale,
+  // non persistito: dopo un reload lo spoiler torna nascosto).
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(new Set());
   const [flashId, setFlashId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -4692,16 +5422,48 @@ function Thread({
   const [potCoin, setPotCoin] = useState<CoinId>("fulgor");
   const [potName, setPotName] = useState("");
   const [potGoal, setPotGoal] = useState("");
+  const [giftOpen, setGiftOpen] = useState(false);
+  const [giftCoin, setGiftCoin] = useState<CoinId>("fulgor");
+  const [giftAmount, setGiftAmount] = useState("");
+  const [giftDesign, setGiftDesign] = useState<GiftDesign>("birthday");
+  const [giftMessage, setGiftMessage] = useState("");
   const [contributeId, setContributeId] = useState<string | null>(null);
   const [contributeAmount, setContributeAmount] = useState("");
   const [contactOpen, setContactOpen] = useState(false);
   // Visualizza una volta: vale per la prossima foto/video inviata dal foglio allegati.
   const [viewOnce, setViewOnce] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
+  // Long-press su Invia: foglio opzioni (silenzioso / programma), selettore
+  // data-ora e vista dei messaggi programmati di questa chat.
+  const [sendSheet, setSendSheet] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState("");
+  const [scheduleSilent, setScheduleSilent] = useState(false);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const sendTimer = useRef<number | null>(null);
+  const sendLongPressed = useRef(false);
+  const clearSendTimer = () => {
+    if (sendTimer.current !== null) {
+      window.clearTimeout(sendTimer.current);
+      sendTimer.current = null;
+    }
+  };
+  // Valore datetime-local ("YYYY-MM-DDTHH:MM") in ora locale.
+  function toLocalInput(d: Date) {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
   const [viewOnceOpen, setViewOnceOpen] = useState<Msg | null>(null);
   const msgHold = useRef<number | null>(null);
+  // Swipe-right-to-reply (stile WhatsApp): trascina la bolla a destra per citarla.
+  const swipeStart = useRef<{ id: string; x: number; y: number; dx: number } | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
   const [editSrc, setEditSrc] = useState<string | null>(null);
   const [tray, setTray] = useState<"emoji" | "sticker" | "gif">("emoji");
+  // Scheda sticker a slide (stile WhatsApp): indice del pacchetto corrente e
+  // ref al contenitore del pager per il salto da selettore.
+  const [stickerPackIdx, setStickerPackIdx] = useState(0);
+  const stickerPagerRef = useRef<HTMLDivElement>(null);
   const [gifQuery, setGifQuery] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -4709,11 +5471,43 @@ function Thread({
   const [away, setAway] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [find, setFind] = useState("");
+  // Menzioni @ nei gruppi: picker chiuso con Esc o toccando fuori (si riapre
+  // al prossimo carattere digitato).
+  const [mentionClosed, setMentionClosed] = useState(false);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const visibleMessages = chat.messages
     .filter((m) => !m.deletedForMe)
     .filter((message) => !find.trim() || plainOf(message, t).toLowerCase().includes(find.trim().toLowerCase()));
+  // Messaggi fissati in chat, in ordine di fissaggio; i messaggi rimossi o
+  // eliminati per me non compaiono nella barra.
+  const pinnedMessages = (chat.pinned ?? [])
+    .map((id) => chat.messages.find((m) => m.id === id))
+    .filter((m): m is Msg => m !== undefined && !m.removed && !m.deletedForMe);
   const bubble =
     textScale === "s" ? "text-[13px]" : textScale === "l" ? "text-[18px]" : "text-[15px]";
+
+  // Menzioni @ (solo gruppi): "@" in coda alla bozza — preceduto da inizio
+  // riga o spazio e seguito solo da lettere — apre il selettore dei membri.
+  const mentionAt = draft.lastIndexOf("@");
+  const mentionQuery =
+    chat.group && mentionAt >= 0 && (mentionAt === 0 || draft[mentionAt - 1] === " " || draft[mentionAt - 1] === "\n")
+      ? draft.slice(mentionAt + 1)
+      : null;
+  const mentionActive = mentionQuery !== null && !mentionQuery.includes(" ") && !mentionQuery.includes("\n");
+  const mentionMembers = useMemo(
+    () => (chat.group ? groupMembers(chat, allContacts, meName, t) : []),
+    [chat, allContacts, meName, t],
+  );
+  const mentionFiltered = mentionActive
+    ? mentionMembers.filter((m) => m.name.toLowerCase().includes(mentionQuery.toLowerCase()))
+    : [];
+  const mentionOpen = mentionActive && !mentionClosed && mentionFiltered.length > 0;
+  const mentionSel = mentionOpen ? mentionFiltered[Math.min(mentionIdx, mentionFiltered.length - 1)] : undefined;
+  function pickMention(member: MemberRef) {
+    setDraft(`${draft.slice(0, mentionAt)}@${member.name} `);
+    setMentionClosed(false);
+    setMentionIdx(0);
+  }
 
   // Salto alla citazione: scorre fino al messaggio originale e lo evidenzia.
   function jumpToMessage(id: string) {
@@ -4859,6 +5653,22 @@ function Thread({
     setPotCoin("fulgor");
   }
 
+  // Regalo con biglietto: importo e controlli li fa onSendGift (saldo, limite,
+  // biometria); qui si chiude solo il foglio e si azzerano i campi.
+  function submitGift() {
+    const units = toUnits(giftAmount);
+    if (!units) {
+      setShareNote(t("insufficient"));
+      return;
+    }
+    onSendGift({ coin: giftCoin, units, design: giftDesign, message: giftMessage.trim() });
+    setGiftOpen(false);
+    setGiftAmount("");
+    setGiftMessage("");
+    setGiftDesign("birthday");
+    setGiftCoin("fulgor");
+  }
+
   function submitContribution() {
     if (!contributeId) return;
     const units = toUnits(contributeAmount);
@@ -4943,6 +5753,88 @@ function Thread({
     }
   }
 
+  // Video messaggio: getUserMedia (video) + MediaRecorder, con anteprima live.
+  // In headless / senza fotocamera la registrazione vera non parte: il foglio
+  // offre "Simula registrazione", che riusa un clip già presente nell'app.
+  function stopVmStream() {
+    vmStream.current?.getTracks().forEach((track) => track.stop());
+    vmStream.current = null;
+    setVmReady(false);
+  }
+
+  async function openVm() {
+    setVmOpen(true);
+    setVmDenied(false);
+    setVmPreview(null);
+    setVmRecording(false);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVmDenied(true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+      vmStream.current = stream;
+      if (vmLiveRef.current) vmLiveRef.current.srcObject = stream;
+      setVmReady(true);
+    } catch {
+      setVmDenied(true);
+    }
+  }
+
+  function closeVm() {
+    if (vmRecRef.current?.state === "recording") {
+      vmRecRef.current.onstop = null;
+      vmRecRef.current.stop();
+    }
+    vmRecRef.current = null;
+    stopVmStream();
+    setVmOpen(false);
+    setVmRecording(false);
+    setVmPreview(null);
+  }
+
+  async function startVmRec() {
+    const stream = vmStream.current;
+    if (!stream || vmRecRef.current) return;
+    const mime = MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "";
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    vmChunks.current = [];
+    rec.ondataavailable = (e) => {
+      if (e.data.size) vmChunks.current.push(e.data);
+    };
+    rec.onstop = () => {
+      vmRecRef.current = null;
+      setVmRecording(false);
+      if (vmChunks.current.length === 0) return;
+      const blob = new Blob(vmChunks.current, { type: rec.mimeType || "video/webm" });
+      setVmPreview(URL.createObjectURL(blob));
+    };
+    vmStarted.current = Date.now();
+    rec.start();
+    vmRecRef.current = rec;
+    setVmElapsed(0);
+    setVmRecording(true);
+  }
+
+  function stopVmRec() {
+    const rec = vmRecRef.current;
+    if (rec?.state === "recording") rec.stop();
+  }
+
+  function sendVm() {
+    if (!vmPreview) return;
+    const seconds = Math.max(1, Math.round((Date.now() - vmStarted.current) / 1000));
+    onMedia("videomsg", vmPreview, seconds);
+    closeVm();
+  }
+
+  function simulateVm() {
+    // Demo senza fotocamera: riusa il clip già presente in public/skins
+    // (6 secondi). Essendo un URL di asset e non un blob, sopravvive al reload.
+    onMedia("videomsg", "/skins/cat.mp4", 6);
+    closeVm();
+  }
+
   function onMicDown(e: ReactPointerEvent<HTMLButtonElement>) {
     if (draft.trim()) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -4989,6 +5881,18 @@ function Thread({
     }, 1000);
     return () => window.clearInterval(id);
   }, [recording]);
+
+  useEffect(() => {
+    if (!vmRecording) return;
+    const id = window.setInterval(() => {
+      setVmElapsed(Math.max(0, Math.round((Date.now() - vmStarted.current) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [vmRecording]);
+
+  useEffect(() => {
+    if (vmOpen && vmStream.current && vmLiveRef.current) vmLiveRef.current.srcObject = vmStream.current;
+  }, [vmOpen, vmReady]);
 
   useEffect(() => {
     stick.current = true;
@@ -5084,7 +5988,13 @@ function Thread({
         <button className="grid h-11 w-11 shrink-0 place-items-center text-accent" onClick={onBack} aria-label={t("back")}>
           <ChevronLeft />
         </button>
-        <Avatar initials={chat.initials} av={chat.av} skin={chat.agent ? skin : (chat.photo ?? undefined)} clip={chat.agent ? clip : undefined} />
+        {chat.saved ? (
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-accent text-ink">
+            <Bookmark size={22} />
+          </span>
+        ) : (
+          <Avatar initials={chat.initials} av={chat.av} skin={chat.agent ? skin : (chat.photo ?? undefined)} clip={chat.agent ? clip : undefined} />
+        )}
         <button className="min-w-[7.5rem] flex-1 text-start" onClick={onInfo}>
           <p className="truncate font-semibold">{nameOf(chat, t)}</p>
           <p className={`flex items-center gap-1 truncate text-xs ${shown === "online" ? "text-online" : shown === "busy" ? "text-danger" : "text-muted"}`}>
@@ -5093,6 +6003,14 @@ function Thread({
           </p>
         </button>
         <div className="ms-auto flex shrink-0">
+          <button className="relative grid h-11 w-11 place-items-center text-fg" onClick={() => setScheduledOpen(true)} aria-label={t("scheduledTitle")}>
+            <Clock size={18} />
+            {scheduled.length > 0 && (
+              <span className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-bold text-ink">
+                {scheduled.length}
+              </span>
+            )}
+          </button>
           <button className={`grid h-11 w-11 place-items-center ${findOpen ? "text-accent" : "text-fg"}`} onClick={() => setFindOpen((v) => !v)} aria-label={t("searchIn")}>
             <Search size={18} />
           </button>
@@ -5116,7 +6034,7 @@ function Thread({
             >
               {channelFollow ? t("channelFollowing") : t("channelFollow")}
             </button>
-          ) : (
+          ) : chat.saved ? null : (
             <>
               <button className="grid h-11 w-11 place-items-center text-accent" onClick={onCall} aria-label={t("voiceCall")}>
                 <Phone size={20} />
@@ -5159,6 +6077,32 @@ function Thread({
           </button>
         </div>
       )}
+      {pinnedMessages.length > 0 && (
+        <div className="shrink-0 border-b border-line bg-surface px-3 py-2" role="region" aria-label={t("pinnedMsgs")}>
+          <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+            <Pin size={12} />
+            {t("pinnedMsgs")}
+          </p>
+          <div className="mt-1 flex flex-col gap-1">
+            {pinnedMessages.map((m) => (
+              <div key={m.id} className="flex items-center gap-2">
+                <button type="button" className="min-w-0 flex-1 text-start" onClick={() => jumpToMessage(m.id)}>
+                  <span className="block truncate text-xs font-semibold">{m.mine ? meName : nameOf(chat, t)}</span>
+                  <span className="block truncate text-xs text-muted">{plainOf(m, t)}</span>
+                </button>
+                <button
+                  type="button"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-muted"
+                  aria-label={t("unpinMsg")}
+                  onClick={() => onPinMessage(m.id)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div
         ref={scroller}
         onScroll={() => {
@@ -5184,29 +6128,59 @@ function Thread({
           <div
             key={m.id}
             id={`msg-${m.id}`}
-            className={`flex max-w-full flex-col ${m.mine ? "items-end" : "items-start"}${flashId === m.id ? " rounded-2xl ring-2 ring-accent/70" : ""}`}
+            className={`relative flex max-w-full flex-col ${m.mine ? "items-end" : "items-start"}${flashId === m.id ? " rounded-2xl ring-2 ring-accent/70" : ""}`}
+            style={{
+              touchAction: "pan-y",
+              transform: swipe?.id === m.id ? `translateX(${swipe.dx}px)` : undefined,
+              transition: swipe?.id === m.id ? undefined : "transform 180ms ease-out",
+            }}
             onPointerDown={(e) => {
               if (m.removed) return;
               holdAt.current = { x: e.clientX, y: e.clientY };
+              swipeStart.current = { id: m.id, x: e.clientX, y: e.clientY, dx: 0 };
               msgHold.current = window.setTimeout(() => setActionId(m.id), 380);
             }}
             onPointerMove={(e) => {
               const start = holdAt.current;
-              if (!start || !msgHold.current) return;
-              if (Math.abs(e.clientX - start.x) > 8 || Math.abs(e.clientY - start.y) > 8) {
+              if (start && msgHold.current && (Math.abs(e.clientX - start.x) > 8 || Math.abs(e.clientY - start.y) > 8)) {
                 window.clearTimeout(msgHold.current);
                 msgHold.current = null;
+              }
+              const s = swipeStart.current;
+              if (s && s.id === m.id && !m.removed) {
+                const dx = e.clientX - s.x;
+                const dy = e.clientY - s.y;
+                if (dx > 10 && Math.abs(dx) > Math.abs(dy)) {
+                  s.dx = Math.min(100, dx);
+                  setSwipe({ id: m.id, dx: s.dx });
+                } else if (dx <= 0) {
+                  s.dx = 0;
+                  setSwipe((cur) => (cur?.id === m.id ? null : cur));
+                }
               }
             }}
             onPointerUp={() => {
               if (msgHold.current) window.clearTimeout(msgHold.current);
               msgHold.current = null;
+              const s = swipeStart.current;
+              swipeStart.current = null;
+              setSwipe((cur) => (cur?.id === m.id ? null : cur));
+              if (s && s.id === m.id && s.dx >= 70) {
+                onReply(makeReplyRef(m, m.mine ? t("splitYou") : nameOf(chat, t), t));
+              }
             }}
             onPointerCancel={() => {
               if (msgHold.current) window.clearTimeout(msgHold.current);
               msgHold.current = null;
+              swipeStart.current = null;
+              setSwipe((cur) => (cur?.id === m.id ? null : cur));
             }}
           >
+            {swipe?.id === m.id && swipe.dx > 12 && (
+              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-accent" style={{ opacity: Math.min(1, swipe.dx / 70) }}>
+                <Reply size={20} />
+              </span>
+            )}
             <div className={`flex w-full max-w-full items-end gap-1 ${m.mine ? "flex-row-reverse" : ""}`}>
               {m.removed ? (
                 <div className="max-w-[78%] rounded-2xl bg-raised px-3 py-2 text-sm italic text-muted">{m.text}</div>
@@ -5218,6 +6192,12 @@ function Thread({
                   </p>
                   <p className="mt-1 text-sm">{m.pay}</p>
                   {m.note && <p className="mt-1 text-sm text-muted">“{m.note}”</p>}
+                  <MsgMeta m={m} t={t} onGold={false} />
+                </div>
+              ) : m.gift ? (
+                <div className={`w-[78%] rounded-2xl p-1${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
+                  {m.replyTo && <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />}
+                  <GiftCard m={m} t={t} onOpen={onOpenGift} />
                   <MsgMeta m={m} t={t} onGold={false} />
                 </div>
               ) : m.kind === "sticker" || m.kind === "gif" ? (
@@ -5545,6 +6525,22 @@ function Thread({
                       </button>
                     </span>
                   )}
+                  {!m.viewOnce && m.kind === "videomsg" && (
+                    <span className="relative block">
+                      {m.mediaUrl ? (
+                        <VideoMsgBubble url={m.mediaUrl} seconds={m.duration ?? 0} label={t("videomsg")} />
+                      ) : (
+                        <span
+                          data-videomsg="true"
+                          aria-label={t("videomsg")}
+                          className="grid h-44 w-44 place-items-center bg-black/20 text-fg"
+                          style={{ borderRadius: "50%" }}
+                        >
+                          <Video size={28} />
+                        </span>
+                      )}
+                    </span>
+                  )}
                   {m.kind === "voice" && m.mediaUrl && (
                     <span className="flex items-center gap-1">
                       <VoiceNote url={m.mediaUrl} seconds={m.duration ?? 1} label={t("sentVoice")} />
@@ -5577,11 +6573,27 @@ function Thread({
                         </button>
                       </span>
                     </span>
+                  ) : !m.kind && m.spoiler && !revealedSpoilers.has(m.id) ? (
+                    <button
+                      type="button"
+                      data-spoiler="hidden"
+                      className="relative block w-full overflow-hidden rounded-lg text-start"
+                      aria-label={t("spoilerHint")}
+                      onClick={() => setRevealedSpoilers((prev) => new Set(prev).add(m.id))}
+                    >
+                      <span aria-hidden="true" className="block select-none blur-md" data-spoiler-blur>
+                        <MentionText text={m.text ?? (m.key ? t(m.key) : "")} members={chat.group ? mentionMembers : []} />
+                      </span>
+                      <span className="absolute inset-0 grid place-items-center gap-0.5 bg-black/55 text-xs font-semibold text-white">
+                        <EyeOff size={16} />
+                        {t("spoilerLabel")}
+                      </span>
+                    </button>
                   ) : (
-                    !m.kind && (m.secret ? <SecretText packed={m.secret} /> : (m.text ?? (m.key ? t(m.key) : "")))
+                    !m.kind && (m.secret ? <SecretText packed={m.secret} /> : <MentionText text={m.text ?? (m.key ? t(m.key) : "")} members={chat.group ? mentionMembers : []} />)
                   )}
                   {m.edited && !m.removed && editingId !== m.id && <span className="mt-0.5 block text-[11px] italic opacity-60">{t("editedLabel")}</span>}
-                  {!m.kind && !m.pay && (m.text || m.key || m.secret) && (
+                  {!m.kind && !m.pay && (m.text || m.key || m.secret) && !(m.spoiler && !revealedSpoilers.has(m.id)) && (
                     <button
                       type="button"
                       className={`mt-1 grid h-7 w-7 place-items-center rounded-full ${m.mine ? "bg-black/10 text-ink" : "bg-black/20 text-accent"}`}
@@ -5629,12 +6641,14 @@ function Thread({
                   ))}
                 </div>
                 <div className="flex items-center gap-1">
-                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("reply")} onClick={() => { onReply(makeReplyRef(m, m.mine ? t("splitYou") : nameOf(chat, t), t)); setActionId(null); }}>
-                    <CornerUpLeft size={14} />
-                  </button>
                   <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("forward")} onClick={() => { onForward(plainOf(m, t)); setActionId(null); }}>
                     <Share2 size={14} />
                   </button>
+                  {!chat.saved && (
+                    <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("saveToSaved")} onClick={() => { onSaveToSaved(plainOf(m, t)); setActionId(null); }}>
+                      <Bookmark size={14} />
+                    </button>
+                  )}
                   <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("copied")} onClick={() => {
                     const text = plainOf(m, t);
                     const write = navigator.clipboard?.writeText(text);
@@ -5652,6 +6666,9 @@ function Thread({
                   </button>
                   <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-accent" aria-label={m.starred ? t("starOff") : t("starOn")} onClick={() => { onStar(m.id); setActionId(null); }}>
                     <Star size={14} className={m.starred ? "fill-accent" : ""} />
+                  </button>
+                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-accent" aria-label={(chat.pinned ?? []).includes(m.id) ? t("unpinMsg") : t("pinMsg")} onClick={() => { onPinMessage(m.id); setActionId(null); }}>
+                    <Pin size={14} className={(chat.pinned ?? []).includes(m.id) ? "fill-accent" : ""} />
                   </button>
                   {m.mine && !m.kind && !m.pay && m.text && (
                     <button
@@ -5684,13 +6701,6 @@ function Thread({
                     <Trash2 size={14} />
                   </button>
                 </div>
-                <button
-                  type="button"
-                  className="flex items-center gap-2 rounded-full bg-raised px-3 py-2 text-sm text-fg"
-                  onClick={() => { onReply(makeReplyRef(m, m.mine ? t("splitYou") : nameOf(chat, t), t)); setActionId(null); }}
-                >
-                  <Reply size={16} /> {t("reply")}
-                </button>
               </div>
             )}
             {deleteId === m.id && (
@@ -5754,23 +6764,44 @@ function Thread({
             </div>
           )}
           {tray === "sticker" && (
-            <div className="px-3 py-2">
-              <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-accent">
-                <Zap size={12} /> Fulgor
-              </p>
-              <div className="grid grid-cols-4 gap-2">
-                {FULGOR_STICKERS.map((item) => (
-                  <button key={item.id} className="grid h-16 place-items-center rounded-2xl bg-raised" onClick={() => onMedia("sticker", item.src)}>
-                    <img src={item.src} alt="" className="h-12 w-12" />
-                  </button>
+            <div className="max-h-[52vh] overflow-y-auto px-3 py-2">
+              <div
+                ref={stickerPagerRef}
+                className="flex snap-x snap-mandatory overflow-x-auto"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
+                  if (idx !== stickerPackIdx && idx >= 0 && idx < STICKER_PACKS.length) setStickerPackIdx(idx);
+                }}
+              >
+                {STICKER_PACKS.map((pack) => (
+                  <div key={pack.id} className="w-full shrink-0 snap-start">
+                    <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-accent">
+                      <Zap size={12} /> {t(pack.label)}
+                    </p>
+                    <div className="grid grid-cols-4 gap-2">
+                      {pack.items.map((item) => (
+                        <button key={item.id} className="grid h-16 place-items-center rounded-2xl bg-raised" onClick={() => onMedia("sticker", item.src)}>
+                          <img src={item.src} alt="" className="h-12 w-12" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
-              <p className="mt-3 mb-2 text-xs font-semibold text-muted">{t("stickers")}</p>
-              <div className="grid grid-cols-4 gap-2">
-                {STICKERS.map((item) => (
-                  <button key={item.id} className="grid h-16 place-items-center rounded-2xl bg-raised" onClick={() => onMedia("sticker", item.src)}>
-                    <img src={item.src} alt="" className="h-12 w-12" />
-                  </button>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                {STICKER_PACKS.map((pack, i) => (
+                  <button
+                    key={pack.id}
+                    type="button"
+                    aria-label={t(pack.label)}
+                    className={`h-2 rounded-full transition-all ${i === stickerPackIdx ? "w-6 bg-accent" : "w-2 bg-raised"}`}
+                    onClick={() => {
+                      setStickerPackIdx(i);
+                      const el = stickerPagerRef.current;
+                      if (el) el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" });
+                    }}
+                  />
                 ))}
               </div>
             </div>
@@ -5804,6 +6835,15 @@ function Thread({
           </AttachTile>
           <AttachTile label={t("miniVideo")} onClick={() => miniRef.current?.click()}>
             <Film size={20} />
+          </AttachTile>
+          <AttachTile
+            label={t("videomsg")}
+            onClick={() => {
+              setAttachOpen(false);
+              void openVm();
+            }}
+          >
+            <Video size={20} />
           </AttachTile>
           <AttachTile
             label={t("voice")}
@@ -5924,6 +6964,15 @@ function Thread({
           <AttachTile label="Fulgor" onClick={onPay}>
             <Zap size={20} />
           </AttachTile>
+          <AttachTile
+            label={t("giftTitle")}
+            onClick={() => {
+              setAttachOpen(false);
+              setGiftOpen(true);
+            }}
+          >
+            <Gift size={20} />
+          </AttachTile>
         </div>
       )}
       {attachOpen && (
@@ -5962,7 +7011,34 @@ function Thread({
         </div>
       )}
       {canWrite ? (
-      <div className="relative flex shrink-0 items-center gap-1 border-t border-line bg-bg px-2 py-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <div className={`relative flex shrink-0 items-center gap-1 border-t border-line bg-bg px-2 py-2 pb-[max(1rem,env(safe-area-inset-bottom))] ${mentionOpen ? "z-40" : ""}`}>
+        {mentionOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onPointerDown={() => setMentionClosed(true)} />
+            <div className="absolute bottom-full left-2 right-2 z-40 mb-2 max-h-64 overflow-y-auto rounded-2xl bg-raised shadow-lg">
+              <p className="px-3 pt-2 pb-1 text-xs font-semibold text-muted">{t("mentionMembers")}</p>
+              {mentionFiltered.map((member, i) => (
+                <button
+                  key={member.id}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pickMention(member)}
+                  onMouseEnter={() => setMentionIdx(i)}
+                  className={`flex w-full items-center gap-3 px-3 py-2 text-start ${i === mentionIdx ? "bg-surface" : ""}`}
+                >
+                  <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-xs font-semibold text-fg ${member.av}`}>
+                    {member.initials}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    {member.name}
+                    {member.id === ME_ID && <span className="text-muted"> ({t("splitYou")})</span>}
+                  </span>
+                  <span className="shrink-0 text-xs text-faint">@</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {chat.agent && !recording && (
           <button
             className="absolute -top-14 left-3 right-3 flex h-12 items-center justify-center gap-2 rounded-full bg-accent text-sm font-semibold text-ink"
@@ -6007,8 +7083,12 @@ function Thread({
         ) : (
           <input
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { setDraft(e.target.value); setMentionClosed(false); setMentionIdx(0); }}
             onKeyDown={(e) => {
+              if (e.key === "Escape" && mentionOpen) { setMentionClosed(true); return; }
+              if (mentionOpen && e.key === "ArrowDown") { e.preventDefault(); setMentionIdx((i) => (i + 1) % mentionFiltered.length); return; }
+              if (mentionOpen && e.key === "ArrowUp") { e.preventDefault(); setMentionIdx((i) => (i - 1 + mentionFiltered.length) % mentionFiltered.length); return; }
+              if (mentionOpen && e.key === "Enter" && mentionSel) { e.preventDefault(); pickMention(mentionSel); return; }
               if (e.key === "Enter" && enterSends) onSend();
             }}
             placeholder={t("messagePh")}
@@ -6023,12 +7103,50 @@ function Thread({
           />
         )}
         {!recording && (
+          <button
+            className={`grid h-11 w-11 place-items-center ${spoilerOn ? "text-accent" : "text-faint"}`}
+            onClick={() => setSpoilerOn(!spoilerOn)}
+            aria-label={t("spoilerToggle")}
+            aria-pressed={spoilerOn}
+            title={t("spoilerToggle")}
+            data-spoiler-toggle={spoilerOn ? "on" : "off"}
+          >
+            <EyeOff size={20} />
+          </button>
+        )}
+        {!recording && (
           <button className="grid h-11 w-11 place-items-center" onClick={() => setEmojiOpen(!emojiOpen)} aria-label="emoji">
             <Smile size={20} />
           </button>
         )}
+        {!draft.trim() && !recording && (
+          <button className="grid h-11 w-11 shrink-0 place-items-center text-accent" onClick={() => void openVm()} aria-label={t("videomsg")} title={t("videomsg")}>
+            <Video size={20} />
+          </button>
+        )}
         {draft.trim() && !recording ? (
-          <button className="grid h-11 w-11 place-items-center rounded-full bg-accent text-ink" onClick={onSend} aria-label={t("send")}>
+          <button
+            className="grid h-11 w-11 touch-none place-items-center rounded-full bg-accent text-ink"
+            onPointerDown={() => {
+              sendLongPressed.current = false;
+              sendTimer.current = window.setTimeout(() => {
+                sendLongPressed.current = true;
+                setSendSheet(true);
+              }, 500);
+            }}
+            onPointerUp={clearSendTimer}
+            onPointerLeave={clearSendTimer}
+            onPointerCancel={clearSendTimer}
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={() => {
+              if (sendLongPressed.current) {
+                sendLongPressed.current = false;
+                return;
+              }
+              onSend();
+            }}
+            aria-label={t("send")}
+          >
             <Send size={16} />
           </button>
         ) : locked && recording ? (
@@ -6072,6 +7190,53 @@ function Thread({
           }}
         />
       )}
+      {vmOpen && (
+        <div className="absolute inset-0 z-30 flex flex-col bg-black text-white">
+          <div className="flex shrink-0 items-center justify-between p-3">
+            <p className="text-sm font-semibold">{t("videomsgTitle")}</p>
+            <button type="button" className="grid h-11 w-11 place-items-center rounded-full bg-black/50 text-white" aria-label={t("cancel")} onClick={closeVm}>
+              <X size={20} />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+            {vmPreview ? (
+              <video src={vmPreview} controls autoPlay loop muted playsInline className="h-72 w-72 object-cover" style={{ borderRadius: "50%" }} />
+            ) : (
+              <video ref={vmLiveRef} autoPlay muted playsInline className="h-72 w-72 object-cover bg-neutral-900" style={{ borderRadius: "50%" }} />
+            )}
+          </div>
+          <div className="shrink-0 space-y-3 p-4">
+            <p className="text-center text-xs opacity-70">{t("videomsgDemoNote")}</p>
+            {vmDenied && <p className="text-center text-sm text-danger">{t("videomsgDenied")}</p>}
+            {vmRecording && <p className="text-center text-sm font-semibold text-danger">● {vmElapsed}s</p>}
+            <div className="flex gap-2">
+              {vmPreview ? (
+                <>
+                  <button type="button" className="h-11 flex-1 rounded-full bg-white/15 font-semibold" onClick={() => setVmPreview(null)}>
+                    {t("cancel")}
+                  </button>
+                  <button type="button" className="h-11 flex-1 rounded-full bg-accent font-semibold text-ink" onClick={sendVm}>
+                    {t("send")}
+                  </button>
+                </>
+              ) : vmRecording ? (
+                <button type="button" className="h-11 flex-1 rounded-full bg-accent font-semibold text-ink" onClick={stopVmRec}>
+                  {t("videomsgStop")}
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="h-11 flex-1 rounded-full bg-white/15 font-semibold" onClick={simulateVm}>
+                    {t("videomsgSimulate")}
+                  </button>
+                  <button type="button" className="h-11 flex-1 rounded-full bg-accent font-semibold text-ink disabled:opacity-40" disabled={!vmReady} onClick={() => void startVmRec()}>
+                    {t("videomsgRec")}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {viewOnceOpen && (
         <div className="absolute inset-0 z-30 flex flex-col bg-black" onClick={() => setViewOnceOpen(null)}>
           <div className="flex shrink-0 justify-end p-3">
@@ -6089,6 +7254,106 @@ function Thread({
               <video src={viewOnceOpen.mediaUrl} controls autoPlay className="max-h-full max-w-full rounded-xl" />
             ) : (
               <img src={viewOnceOpen.mediaUrl} alt={t("photo")} className="max-h-full max-w-full rounded-xl object-contain" />
+            )}
+          </div>
+        </div>
+      )}
+      {sendSheet && (
+        <div className="absolute inset-0 z-20 flex items-end bg-black/50" onClick={() => setSendSheet(false)}>
+          <div className="w-full rounded-t-3xl bg-surface p-4 pb-6" onClick={(e) => e.stopPropagation()}>
+            <p className="mb-3 font-semibold">{t("sendOptions")}</p>
+            <button
+              type="button"
+              className="flex h-11 w-full items-center rounded-2xl bg-raised px-3 text-sm font-medium"
+              onClick={() => {
+                setSendSheet(false);
+                onSendSilent();
+              }}
+            >
+              <BellOff size={16} className="me-2 text-accent" /> {t("sendSilent")}
+            </button>
+            <button
+              type="button"
+              className="mt-2 flex h-11 w-full items-center rounded-2xl bg-raised px-3 text-sm font-medium"
+              onClick={() => {
+                setSendSheet(false);
+                setScheduleSilent(false);
+                setScheduleAt(toLocalInput(new Date(Date.now() + 60 * 60 * 1000)));
+                setScheduleOpen(true);
+              }}
+            >
+              <Clock size={16} className="me-2 text-accent" /> {t("scheduleMessage")}
+            </button>
+            <p className="mt-3 text-xs text-muted">{t("silentNote")}</p>
+          </div>
+        </div>
+      )}
+      {scheduleOpen && (
+        <div className="absolute inset-0 z-20 flex items-end bg-black/50" onClick={() => setScheduleOpen(false)}>
+          <div className="w-full rounded-t-3xl bg-surface p-4 pb-6" onClick={(e) => e.stopPropagation()}>
+            <p className="mb-1 font-semibold">{t("scheduleMessage")}</p>
+            <p className="mb-3 line-clamp-2 text-sm text-muted">{draft.trim()}</p>
+            <label className="block text-sm text-muted">{t("scheduledPickTime")}</label>
+            <input
+              type="datetime-local"
+              value={scheduleAt}
+              min={toLocalInput(new Date())}
+              onChange={(e) => setScheduleAt(e.target.value)}
+              className="mt-1 h-11 w-full rounded-2xl bg-raised px-3 text-sm outline-none"
+            />
+            <button
+              type="button"
+              className="mt-3 flex h-11 w-full items-center rounded-2xl bg-raised px-3 text-sm font-medium"
+              onClick={() => setScheduleSilent((v) => !v)}
+              aria-pressed={scheduleSilent}
+            >
+              <BellOff size={16} className="me-2 text-accent" /> {t("sendSilent")}
+              <span className="ms-auto text-accent">{scheduleSilent ? "●" : "○"}</span>
+            </button>
+            <button
+              type="button"
+              className="mt-3 flex h-11 w-full items-center justify-center rounded-2xl bg-accent text-sm font-semibold text-ink disabled:opacity-50"
+              disabled={!scheduleAt || new Date(scheduleAt).getTime() <= Date.now()}
+              onClick={() => {
+                const at = new Date(scheduleAt).getTime();
+                if (!scheduleAt || Number.isNaN(at) || at <= Date.now()) return;
+                setScheduleOpen(false);
+                onSchedule(draft, at, scheduleSilent);
+              }}
+            >
+              {t("scheduleConfirm")}
+            </button>
+          </div>
+        </div>
+      )}
+      {scheduledOpen && (
+        <div className="absolute inset-0 z-20 flex items-end bg-black/50" onClick={() => setScheduledOpen(false)}>
+          <div className="w-full max-h-[75%] overflow-y-auto rounded-t-3xl bg-surface p-4 pb-6" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="font-semibold">{t("scheduledTitle")}</p>
+              <button type="button" className="grid h-9 w-9 place-items-center rounded-full text-muted" aria-label={t("voiceClose")} onClick={() => setScheduledOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            {scheduled.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted">{t("scheduledEmpty")}</p>
+            ) : (
+              scheduled.map((item) => (
+                <div key={item.id} className="mb-2 rounded-2xl bg-raised p-3">
+                  <p className="text-sm font-medium">{item.text}</p>
+                  <p className="mt-1 text-xs text-muted">
+                    {new Date(item.at).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" })}
+                    {item.silent ? ` · ${t("sendSilent")}` : ""}
+                  </p>
+                  <button
+                    type="button"
+                    className="mt-2 flex h-9 items-center rounded-full bg-surface px-3 text-sm font-medium text-danger"
+                    onClick={() => onCancelScheduled(item.id)}
+                  >
+                    <Trash2 size={14} className="me-1.5" /> {t("cancel")}
+                  </button>
+                </div>
+              ))
             )}
           </div>
         </div>
@@ -6178,6 +7443,57 @@ function Thread({
               onClick={sendRequest}
             >
               {t("requestSend")}
+            </button>
+          </div>
+        </div>
+      )}
+      {giftOpen && (
+        <div className="absolute inset-0 z-20 flex items-end bg-black/50" onClick={() => setGiftOpen(false)}>
+          <div className="w-full rounded-t-3xl bg-surface p-4 pb-6" onClick={(e) => e.stopPropagation()}>
+            <p className="mb-3 flex items-center gap-2 font-semibold">
+              <Gift size={18} className="text-accent" /> {t("giftTitle")}
+            </p>
+            <label className="block text-sm text-muted">{t("giftAmount")}</label>
+            <input
+              value={giftAmount}
+              onChange={(e) => setGiftAmount(sanitizeAmount(e.target.value))}
+              placeholder="0,00"
+              inputMode="decimal"
+              className="mt-1 h-11 w-full rounded-2xl bg-raised px-3 text-sm outline-none placeholder:text-faint"
+            />
+            {coinRow(giftCoin, setGiftCoin)}
+            <label className="mt-3 block text-sm text-muted">{t("giftDesign")}</label>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {(Object.keys(GIFT_DESIGNS) as GiftDesign[]).map((d) => {
+                const design = GIFT_DESIGNS[d];
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setGiftDesign(d)}
+                    className={`flex flex-col items-center gap-1 rounded-2xl border bg-gradient-to-br px-2 py-3 text-fg ${design.bg} ${giftDesign === d ? "border-accent ring-2 ring-accent/50" : design.ring}`}
+                  >
+                    <GiftDesignIcon design={d} size={22} />
+                    <span className="text-xs font-semibold">{t(design.label)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <label className="mt-3 block text-sm text-muted">{t("giftMessage")}</label>
+            <textarea
+              value={giftMessage}
+              onChange={(e) => setGiftMessage(e.target.value)}
+              placeholder={t("giftMessagePh")}
+              rows={3}
+              className="mt-1 w-full resize-none rounded-2xl bg-raised px-3 py-2 text-sm outline-none placeholder:text-faint"
+            />
+            <button
+              type="button"
+              className="mt-4 h-11 w-full rounded-full bg-accent font-semibold text-ink disabled:opacity-40"
+              disabled={!toUnits(giftAmount)}
+              onClick={submitGift}
+            >
+              {t("giftSend")}
             </button>
           </div>
         </div>
@@ -6706,6 +8022,56 @@ function VoiceNote({ url, seconds, label }: { url: string; seconds: number; labe
   );
 }
 
+// Video messaggio tondo stile Telegram: bolla circolare, tap = play/pausa.
+// Il video è muto e in loop; il tap controlla la riproduzione. Se il mediaUrl
+// è stato azzerato dal salvataggio (come per tutti i media blob/data), il
+// chiamante mostra un cerchio segnaposto al suo posto.
+function VideoMsgBubble({ url, seconds, label }: { url: string; seconds: number; label: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  return (
+    <button
+      type="button"
+      data-videomsg="true"
+      aria-label={label}
+      className="relative block h-44 w-44 overflow-hidden bg-black"
+      style={{ borderRadius: "50%" }}
+      onClick={() => {
+        const el = video.current;
+        if (!el) return;
+        if (el.paused) {
+          void el.play();
+          setPlaying(true);
+        } else {
+          el.pause();
+          setPlaying(false);
+        }
+      }}
+    >
+      <video
+        ref={video}
+        src={url}
+        muted
+        loop
+        playsInline
+        preload="metadata"
+        className="h-full w-full object-cover"
+        onEnded={() => setPlaying(false)}
+      />
+      {!playing && (
+        <span className="absolute inset-0 grid place-items-center bg-black/25 text-white">
+          <Play size={28} />
+        </span>
+      )}
+      {seconds > 0 && (
+        <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-2 py-0.5 text-[11px] text-white">
+          {seconds}s
+        </span>
+      )}
+    </button>
+  );
+}
+
 function GroupScreen({
   t,
   people,
@@ -7159,6 +8525,8 @@ function WalletScreen({
   onTransferToCard,
   onSend,
   onReceive,
+  onShowQr,
+  onScanQr,
   onBackup,
 }: {
   t: (k: CopyKey, v?: Record<string, string | number>) => string;
@@ -7180,6 +8548,8 @@ function WalletScreen({
   onTransferToCard: (cur: "eur" | "usd", cents: number) => void;
   onSend: (pick?: CoinId) => void;
   onReceive: () => void;
+  onShowQr: () => void;
+  onScanQr: () => void;
   onBackup: () => void;
 }) {
   const [stableOpen, setStableOpen] = useState(false);
@@ -7261,6 +8631,14 @@ function WalletScreen({
         <button className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-raised font-semibold" onClick={onReceive}>
           <ArrowDownLeft size={18} /> {t("receive")}
         </button>
+        <div className="grid grid-cols-2 gap-3">
+          <button className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-raised px-2 text-sm font-semibold" onClick={onShowQr}>
+            <QrCode size={18} /> {t("qrShowTitle")}
+          </button>
+          <button className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-raised px-2 text-sm font-semibold" onClick={onScanQr}>
+            <ScanLine size={18} /> {t("qrScanTitle")}
+          </button>
+        </div>
       </div>
       <div className="mt-6 rounded-3xl border border-line bg-surface p-5">
         <div className="flex items-center justify-between">
@@ -8330,6 +9708,318 @@ function QrBox({ text }: { text: string }) {
   return <canvas ref={ref} className="rounded-2xl bg-white p-2" />;
 }
 
+// ---------------------------------------------------------------------------
+// Paga di persona con QR.
+//
+// Formato del QR Fulgor (stesso per il QR mostrato in "Mostra QR per ricevere"
+// e per quello letto in "Inquadra per pagare"):
+//   fulgor://pay?addr=<indirizzo tful1>&amount=<decimale>&coin=<FULGOR|FLX|USDT|USDC|USDS|USDE|DAI|RLUSD|PYUSD>
+// L'importo è in unità intere della moneta (es. 10 = 10 FULGOR); coin è
+// predefinita FULGOR. Un QR che contiene il solo indirizzo testnet
+// ("tful1...") è valido: l'importo lo sceglie chi paga nel foglio di conferma.
+// ---------------------------------------------------------------------------
+const QR_TICKER_TO_COIN: Record<string, CoinId> = {
+  FULGOR: "fulgor",
+  FLX: "fluxus",
+  USDT: "usdt",
+  USDC: "usdc",
+  USDS: "usds",
+  USDE: "usde",
+  DAI: "dai",
+  RLUSD: "rlusd",
+  PYUSD: "pyusd",
+};
+const QR_DEMO_PAYLOAD =
+  "fulgor://pay?addr=tful1deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdead&amount=10&coin=FULGOR";
+
+function parseFulgorQr(raw: string): { addr: string; coin: CoinId; units: number | null } | null {
+  const s = raw.trim();
+  if (/^tful1[0-9a-f]{44}$/.test(s)) return { addr: s, coin: "fulgor", units: null };
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "fulgor:" || u.hostname !== "pay") return null;
+    const addr = u.searchParams.get("addr") ?? "";
+    if (!/^tful1[0-9a-f]{44}$/.test(addr)) return null;
+    const coin = QR_TICKER_TO_COIN[(u.searchParams.get("coin") ?? "FULGOR").toUpperCase()];
+    if (!coin) return null;
+    const amountRaw = u.searchParams.get("amount");
+    if (amountRaw === null) return { addr, coin, units: null };
+    const units = toUnits(amountRaw);
+    if (!units) return null;
+    return { addr, coin, units };
+  } catch {
+    return null;
+  }
+}
+
+function buildFulgorQr(addr: string, amount: string): string {
+  const units = toUnits(amount);
+  if (!addr || !units) return addr;
+  return `fulgor://pay?addr=${addr}&amount=${fromUnits(units)}&coin=FULGOR`;
+}
+
+function QrShowSheet({
+  t,
+  address,
+  onClose,
+}: {
+  t: (k: CopyKey, v?: Record<string, string | number>) => string;
+  address: string;
+  onClose: () => void;
+}) {
+  const [amount, setAmount] = useState("");
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={onClose}>
+      <div
+        className="w-full max-w-[430px] rounded-t-3xl bg-surface p-5 pb-8"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-line" />
+        <h2 className="text-lg font-semibold">{t("qrShowTitle")}</h2>
+        <div className="mt-4 flex flex-col items-center gap-3">
+          <QrBox text={buildFulgorQr(address, amount)} />
+          <p className="break-all text-center font-medium">{address}</p>
+          <p className="text-center text-sm leading-relaxed text-muted">{t("qrShowHint")}</p>
+        </div>
+        <label className="mt-4 block text-sm font-medium text-muted" htmlFor="qr-show-amount">
+          {t("qrAmountOptional")} · FULGOR
+        </label>
+        <input
+          id="qr-show-amount"
+          className="mt-1 h-12 w-full rounded-2xl bg-raised px-3 text-base outline-none"
+          inputMode="decimal"
+          placeholder={t("qrAmountPh")}
+          value={amount}
+          onChange={(e) => setAmount(e.target.value.replace(",", "."))}
+        />
+        <button className="mt-4 h-12 w-full rounded-2xl bg-accent font-semibold text-ink" onClick={onClose}>
+          {t("back")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function QrScanScreen({
+  t,
+  onClose,
+  onScanned,
+}: {
+  t: (k: CopyKey, v?: Record<string, string | number>) => string;
+  onClose: () => void;
+  onScanned: (parsed: { addr: string; coin: CoinId; units: number | null }) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [cameraError, setCameraError] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const [paste, setPaste] = useState("");
+  const doneRef = useRef(false);
+  // onScanned è una arrow inline del padre: tenerla in un ref evita di
+  // riavviare la fotocamera a ogni render del padre.
+  const onScannedRef = useRef(onScanned);
+  onScannedRef.current = onScanned;
+
+  // Scansione reale: getUserMedia + jsQR sui frame del video. In headless (o
+  // senza fotocamera) getUserMedia fallisce: resta il percorso demo e
+  // l'incolla-codice, e la riga in UI lo dice onestamente.
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let raf = 0;
+    let dead = false;
+    let jsqrMod: typeof import("jsqr").default | null = null;
+    void import("jsqr").then((mod) => {
+      if (!dead) jsqrMod = mod.default;
+    });
+    const tick = () => {
+      if (dead || doneRef.current) return;
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      if (video && canvas && video.readyState >= 2 && jsqrMod) {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        if (w > 0 && h > 0) {
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, w, h);
+            const found = jsqrMod(ctx.getImageData(0, 0, w, h).data, w, h);
+            if (found) {
+              const parsed = parseFulgorQr(found.data);
+              if (parsed) {
+                doneRef.current = true;
+                onScannedRef.current(parsed);
+                return;
+              }
+              setInvalid(true);
+            }
+          }
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(true);
+      return () => {
+        dead = true;
+      };
+    }
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: "environment" } })
+      .then((s) => {
+        if (dead) {
+          s.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        stream = s;
+        if (videoRef.current) {
+          videoRef.current.srcObject = s;
+          void videoRef.current.play().catch(() => {});
+        }
+        raf = requestAnimationFrame(tick);
+      })
+      .catch(() => {
+        if (!dead) setCameraError(true);
+      });
+    return () => {
+      dead = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
+
+  const checkPaste = () => {
+    const parsed = parseFulgorQr(paste);
+    if (!parsed) {
+      setInvalid(true);
+      return;
+    }
+    onScanned(parsed);
+  };
+  const simulate = () => {
+    const parsed = parseFulgorQr(QR_DEMO_PAYLOAD);
+    if (parsed) onScanned(parsed);
+  };
+  return (
+    <div className="fixed inset-0 z-40 flex flex-col bg-bg">
+      <header className="flex items-center gap-2 px-2 pt-2 pb-2">
+        <button className="grid h-11 w-11 place-items-center text-accent" onClick={onClose} aria-label={t("back")}>
+          <ChevronLeft />
+        </button>
+        <p className="font-semibold">{t("qrScanTitle")}</p>
+      </header>
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-4 pb-8">
+        <div className="relative aspect-square w-full overflow-hidden rounded-3xl bg-black">
+          <video ref={videoRef} className="h-full w-full object-cover" playsInline muted />
+          <canvas ref={canvasRef} className="hidden" />
+          <div className="pointer-events-none absolute inset-6 rounded-3xl border-2 border-accent/80" />
+          <p className="absolute inset-x-0 bottom-3 text-center text-sm font-medium text-white">
+            {cameraError ? t("qrScanNoCamera") : t("qrScanning")}
+          </p>
+        </div>
+        <p className="text-sm leading-relaxed text-muted">{t("qrScanHint")}</p>
+        <p className="text-sm leading-relaxed text-muted">{t("qrScanDemoNote")}</p>
+        {invalid && <p className="text-sm font-medium text-red-400">{t("qrInvalid")}</p>}
+        <button className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-accent font-semibold text-ink" onClick={simulate}>
+          <ScanLine size={18} /> {t("qrScanSimulate")}
+        </button>
+        <div>
+          <label className="block text-sm font-medium text-muted" htmlFor="qr-paste">
+            {t("qrScanPaste")}
+          </label>
+          <div className="mt-1 flex gap-2">
+            <input
+              id="qr-paste"
+              className="h-12 min-w-0 flex-1 rounded-2xl bg-raised px-3 text-sm outline-none"
+              placeholder="fulgor://pay?addr=tful1…"
+              value={paste}
+              onChange={(e) => {
+                setPaste(e.target.value);
+                setInvalid(false);
+              }}
+            />
+            <button className="h-12 shrink-0 rounded-2xl bg-raised px-4 text-sm font-semibold" onClick={checkPaste}>
+              {t("qrScanCheck")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function QrConfirmSheet({
+  t,
+  pay,
+  available,
+  spendMax,
+  onClose,
+  onConfirm,
+}: {
+  t: (k: CopyKey, v?: Record<string, string | number>) => string;
+  pay: { addr: string; coin: CoinId; units: number | null };
+  available: number;
+  spendMax: number;
+  onClose: () => void;
+  onConfirm: (units: number) => void;
+}) {
+  // Se il QR non ha importo, chi paga lo sceglie qui.
+  const [amount, setAmount] = useState(pay.units !== null ? String(fromUnits(pay.units)) : "");
+  const units = pay.units ?? toUnits(amount);
+  const overBalance = units > 0 && units > available;
+  const overLimit = pay.coin === "fulgor" && units > spendMax * COIN;
+  const canPay = units > 0 && !overBalance && !overLimit;
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={onClose}>
+      <div
+        className="w-full max-w-[430px] rounded-t-3xl bg-surface p-5 pb-8"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-line" />
+        <h2 className="text-lg font-semibold">{t("qrConfirmTitle")}</h2>
+        <div className="mt-4 flex flex-col gap-3">
+          <div>
+            <p className="text-sm text-muted">{t("qrPayTo")}</p>
+            <p className="break-all font-medium">{pay.addr}</p>
+          </div>
+          {pay.units !== null ? (
+            <p className="text-2xl font-semibold">
+              {fmtUnits(pay.units)} <span className="text-base text-accent">{TICKERS[pay.coin]}</span>
+            </p>
+          ) : (
+            <div>
+              <label className="block text-sm font-medium text-muted" htmlFor="qr-confirm-amount">
+                {t("qrAmountOptional")} · {TICKERS[pay.coin]}
+              </label>
+              <input
+                id="qr-confirm-amount"
+                className="mt-1 h-12 w-full rounded-2xl bg-raised px-3 text-base outline-none"
+                inputMode="decimal"
+                placeholder={t("qrAmountPh")}
+                value={amount}
+                onChange={(e) => setAmount(e.target.value.replace(",", "."))}
+              />
+            </div>
+          )}
+          {overBalance && <p className="text-sm font-medium text-red-400">{t("insufficient")}</p>}
+          {overLimit && <p className="text-sm font-medium text-red-400">{t("prefLimit", { n: spendMax })}</p>}
+        </div>
+        <button
+          className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-accent font-semibold text-ink disabled:opacity-40"
+          disabled={!canPay}
+          onClick={() => onConfirm(units)}
+        >
+          {t("qrConfirmPay")}
+        </button>
+        <button className="mt-3 h-11 w-full text-sm text-muted" onClick={onClose}>
+          {t("cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function InfoScreen({
   t,
   chat,
@@ -8342,7 +10032,8 @@ function InfoScreen({
   disappearing,
   onDisappearing,
   muted,
-  onToggleMute,
+  mutedUntil,
+  onSetMute,
   isBlocked,
   onToggleBlock,
   isChatLocked,
@@ -8350,6 +10041,7 @@ function InfoScreen({
   mediaCount,
   starredCount,
   onStarred,
+  onExport,
   allContacts,
   isAdmin,
   onDescription,
@@ -8370,7 +10062,8 @@ function InfoScreen({
   disappearing: number;
   onDisappearing: (seconds: number) => void;
   muted: boolean;
-  onToggleMute: () => void;
+  mutedUntil?: number | null;
+  onSetMute: (duration: MuteDuration | null) => void;
   isBlocked: boolean;
   onToggleBlock: () => void;
   isChatLocked: boolean;
@@ -8378,6 +10071,7 @@ function InfoScreen({
   mediaCount: number;
   starredCount: number;
   onStarred: () => void;
+  onExport: () => void;
   allContacts: Chat[];
   isAdmin: boolean;
   onDescription: (text: string) => void;
@@ -8392,6 +10086,15 @@ function InfoScreen({
   const [addOpen, setAddOpen] = useState(false);
   const [addPicked, setAddPicked] = useState<string[]>([]);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [muteSheetOpen, setMuteSheetOpen] = useState(false);
+  // Etichetta della durata attiva: null (per sempre) o assente (vecchio booleano) = "Sempre".
+  const muteLabel = !muted
+    ? null
+    : mutedUntil === null || mutedUntil === undefined
+      ? t("muteForever")
+      : mutedUntil - Date.now() <= 8 * 3600 * 1000 + 60000
+        ? t("mute8h")
+        : t("muteWeek");
   const memberIds = chat.memberIds ?? [];
   const inviteLink = `https://fulgor.chat/join/${chat.id}`;
   const status = chat.agent
@@ -8625,6 +10328,10 @@ function InfoScreen({
           <span>{t("infoStarred")}</span>
           <span className="text-muted">{starredCount}</span>
         </button>
+        <button type="button" className="mt-2 flex w-full items-center justify-between rounded-2xl bg-surface p-4 text-sm" onClick={onExport}>
+          <span>{t("exportChat")}</span>
+          <Download size={16} />
+        </button>
       </div>
       <div className="mt-4 px-4">
         <h2 className="pb-1 text-xs font-medium tracking-wide text-accent">{t("infoWallpaper")}</h2>
@@ -8664,9 +10371,9 @@ function InfoScreen({
         </div>
       </div>
       <div className="mt-4 px-4">
-        <button type="button" className="flex w-full items-center justify-between rounded-2xl bg-surface p-4 text-sm" onClick={onToggleMute}>
+        <button type="button" className="flex w-full items-center justify-between rounded-2xl bg-surface p-4 text-sm" onClick={() => setMuteSheetOpen(true)}>
           <span>{t("infoMute")}</span>
-          <span className="text-accent">{muted ? "●" : "○"}</span>
+          <span className="text-accent">{muteLabel ?? "○"}</span>
         </button>
         <button type="button" className="mt-2 flex w-full items-center justify-between rounded-2xl bg-surface p-4 text-sm text-danger" onClick={onToggleBlock}>
           <span>{isBlocked ? t("infoUnblock") : t("infoBlock")}</span>
@@ -8677,6 +10384,41 @@ function InfoScreen({
           <Lock size={16} />
         </button>
       </div>
+      {muteSheetOpen && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setMuteSheetOpen(false)}>
+          <div className="w-full max-w-[430px] rounded-t-3xl bg-bg p-3 pb-[max(1rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
+            <p className="px-3 pt-2 pb-1 text-sm font-semibold">{t("infoMute")}</p>
+            {(["8h", "week", "forever"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                className="flex h-12 w-full items-center rounded-2xl px-3 text-start font-medium"
+                onClick={() => {
+                  onSetMute(d);
+                  setMuteSheetOpen(false);
+                }}
+              >
+                {t(d === "8h" ? "mute8h" : d === "week" ? "muteWeek" : "muteForever")}
+              </button>
+            ))}
+            {muted && (
+              <button
+                type="button"
+                className="flex h-12 w-full items-center rounded-2xl px-3 text-start font-medium text-danger"
+                onClick={() => {
+                  onSetMute(null);
+                  setMuteSheetOpen(false);
+                }}
+              >
+                {t("muteOff")}
+              </button>
+            )}
+            <button type="button" className="flex h-12 w-full items-center rounded-2xl px-3 text-start font-medium text-muted" onClick={() => setMuteSheetOpen(false)}>
+              {t("cancel")}
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -10029,7 +11771,7 @@ function PrefsScreen({
                       >
                         {item.kind === "voice" ? (
                           <span className="grid h-full place-items-center text-accent"><Mic /></span>
-                        ) : item.kind === "video" || item.kind === "mini" ? (
+                        ) : item.kind === "video" || item.kind === "mini" || item.kind === "videomsg" ? (
                           <video src={item.url} className="h-full w-full object-cover" />
                         ) : (
                           <img src={item.url} alt={item.chat} className="h-full w-full object-cover" />
@@ -10208,6 +11950,8 @@ function SettingsScreen({
   onAgent,
   onStore,
   onBackup,
+  showMarket,
+  onToggleMarket,
   name,
   photo,
   onProfile,
@@ -10222,6 +11966,8 @@ function SettingsScreen({
   onAgent: () => void;
   onStore: () => void;
   onBackup: () => void;
+  showMarket: boolean;
+  onToggleMarket: (v: boolean) => void;
   name: string;
   photo: string;
   onProfile: () => void;
@@ -10229,7 +11975,7 @@ function SettingsScreen({
   onRow: (key: CopyKey) => void;
   marks: Partial<Record<CopyKey, string>>;
 }) {
-  const sections: { title: CopyKey; rows: { label: CopyKey; sub: CopyKey; action?: "lang" | "theme" | "agent" | "store" | "backup" }[] }[] = [
+  const sections: { title: CopyKey; rows: { label: CopyKey; sub: CopyKey; action?: "lang" | "theme" | "agent" | "store" | "backup"; toggle?: "market" }[] }[] = [
     {
       title: "secAgent",
       rows: [
@@ -10256,6 +12002,7 @@ function SettingsScreen({
         { label: "enterSends", sub: "enterSub" },
         { label: "autodownload", sub: "autodownloadSub" },
         { label: "backup", sub: "backupSub", action: "backup" },
+        { label: "marketSetting", sub: "marketSettingHint", toggle: "market" },
         { label: "clearHistory", sub: "clearSub" },
       ],
     },
@@ -10335,6 +12082,10 @@ function SettingsScreen({
               key={row.label + section.title}
               className="flex w-full items-center gap-3 px-4 py-3 text-start"
               onClick={() => {
+                if (row.toggle === "market") {
+                  onToggleMarket(!showMarket);
+                  return;
+                }
                 if (row.action === "lang") onLanguage();
                 else if (row.action === "theme") onTheme();
                 else if (row.action === "agent") onAgent();
@@ -10342,6 +12093,7 @@ function SettingsScreen({
                 else if (row.action === "backup") onBackup();
                 else onRow(row.label);
               }}
+              aria-pressed={row.toggle === "market" ? showMarket : undefined}
             >
               <span className="min-w-0 flex-1">
                 <span className={`block font-medium ${row.label === "logout" ? "text-danger" : ""}`}>{t(row.label)}</span>
@@ -10349,7 +12101,13 @@ function SettingsScreen({
                   {row.action === "lang" ? `${langLabel} · ${t(row.sub)}` : t(row.sub)}
                 </span>
               </span>
-              <ChevronRight size={16} className="shrink-0 text-faint" />
+              {row.toggle === "market" ? (
+                <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${showMarket ? "bg-accent" : "bg-raised"}`}>
+                  <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${showMarket ? "start-5" : "start-0.5"}`} />
+                </span>
+              ) : (
+                <ChevronRight size={16} className="shrink-0 text-faint" />
+              )}
               {marks[row.label] && <span className="w-4 text-center text-xs text-accent">{marks[row.label]}</span>}
             </button>
           ))}
@@ -10558,6 +12316,46 @@ function CallsScreen({
             </span>
           </div>
         )}
+        <h2 className="px-4 pt-4 pb-1 text-xs font-medium tracking-wide text-accent">{t("callLinkTitle")}</h2>
+        <p className="px-4 pb-2 text-xs text-muted">{t("callLinkDemo")}</p>
+        <button
+          type="button"
+          className="mx-4 flex h-11 items-center justify-center gap-2 rounded-full bg-accent text-sm font-semibold text-ink"
+          onClick={onCreateLink}
+        >
+          <Plus size={16} /> {t("callLinkCreate")}
+        </button>
+        {links.map((link) => (
+          <div key={link.id} className="mx-4 mt-2 rounded-2xl bg-surface p-3">
+            <button type="button" className="flex w-full items-center gap-3 text-start" onClick={() => onJoinLink(link)}>
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-raised text-accent">
+                <Phone size={16} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-accent">{link.url}</span>
+                <span className="block text-xs text-muted">
+                  {t("callLinkCreatedBy")} · {linkTime(link.at)}
+                </span>
+              </span>
+            </button>
+            <span className="mt-2 flex gap-2">
+              <button
+                type="button"
+                className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full bg-raised text-xs font-semibold"
+                onClick={() => onCopyLink(link)}
+              >
+                <Copy size={14} /> {t("groupCopyLink")}
+              </button>
+              <button
+                type="button"
+                className="h-9 flex-1 rounded-full bg-accent text-xs font-semibold text-ink"
+                onClick={() => onJoinLink(link)}
+              >
+                {t("callLinkJoin")}
+              </button>
+            </span>
+          </div>
+        ))}
         <h2 className="px-4 pt-4 pb-1 text-xs font-medium tracking-wide text-accent">{t("tabContacts")}</h2>
         {people.map((c) => (
           <div key={c.id} className="flex items-center gap-3 px-4 py-3">
