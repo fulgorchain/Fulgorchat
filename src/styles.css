@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0c1118;
+  --color-surface: #151c27;
+  --color-raised: #1c2533;
+  --color-line: #2a3444;
+  --color-fg: #f6f3ec;
+  --color-muted: #8e97a6;
+  --color-faint: #667084;
+  --color-accent: #e2b657;
+  --color-ink: #1a1408;
+  --color-online: #3dce86;
+  --color-danger: #e26d6d;
+  --font-sans: "Outfit", "Segoe UI", "PingFang SC", "Hiragino Sans", "Noto Sans Arabic", "Noto Sans Devanagari", sans-serif;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    margin: 0;
+    background: #07090d;
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+  }
+}
+
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+.av-0 { background: #8a6a3b; }
+.av-1 { background: #6d4c41; }
+.av-2 { background: #3d5a73; }
+.av-3 { background: #4e5d3a; }
+.av-4 { background: #5c456e; }
+.av-5 { background: #3f5e56; }
+.av-6 { background: #704848; }
+.av-7 { background: #3e4a68; }
+.av-agent { background: #e2b657; color: #1a1408; }
+
+@keyframes status-spin {
+  to { transform: rotate(360deg); }
+}
+
+.status-ring-spin {
+  transform-origin: 50% 50%;
+  animation: status-spin 2.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-ring-spin { animation: none; }
+}
