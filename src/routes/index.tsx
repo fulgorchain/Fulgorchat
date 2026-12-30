@@ -41,6 +41,7 @@ import {
   Pin,
   Play,
   Plus,
+  Reply,
   RotateCw,
   ScreenShare,
   Search,
@@ -120,7 +121,24 @@ type CallLog = {
   missed: boolean;
   incoming: boolean;
 };
+// Link demo per le chiamate: solo localStorage, apre la chiamata simulata in app.
+type CallLink = {
+  id: string;
+  code: string;
+  url: string;
+  at: number;
+};
 type Receipt = "sent" | "delivered" | "read";
+// Citazione di risposta stile WhatsApp: riferimento strutturato al messaggio
+// originale (id per saltarci, mittente, anteprima, tipo). La vecchia `quote`
+// (solo testo) resta per i messaggi salvati prima di questa modifica.
+type ReplyRef = {
+  id: string;
+  sender: string;
+  snippet: string;
+  kind: string;
+};
+
 type Msg = {
   id: string;
   key?: CopyKey;
@@ -136,6 +154,7 @@ type Msg = {
   removed?: boolean;
   secret?: string;
   quote?: string;
+  replyTo?: ReplyRef;
   forwarded?: boolean;
   reaction?: string;
   starred?: boolean;
@@ -198,7 +217,32 @@ type Chat = {
   messages: Msg[];
 };
 
-type ChatFlag = { pin?: boolean; mute?: boolean; archive?: boolean; pinAt?: number };
+type ChatFlag = { pin?: boolean; mute?: boolean; archive?: boolean; pinAt?: number; mutedUntil?: number | null };
+
+// Silenzio con durata: `mutedUntil` è la scadenza in ms; null = per sempre.
+// Il vecchio booleano `mute` senza `mutedUntil` vale come "per sempre" (migrazione).
+type MuteDuration = "8h" | "week" | "forever";
+
+function isMutedFlag(flag: ChatFlag | undefined, now = Date.now()): boolean {
+  if (!flag) return false;
+  if (flag.mutedUntil !== undefined) return flag.mutedUntil === null || flag.mutedUntil > now;
+  return Boolean(flag.mute);
+}
+
+// Rimuove i silenzi scaduti; restituisce lo stesso oggetto se nulla cambia.
+function sweepMutedFlags(prev: Record<string, ChatFlag>, now = Date.now()): Record<string, ChatFlag> {
+  let changed = false;
+  const next: Record<string, ChatFlag> = {};
+  for (const [id, f] of Object.entries(prev)) {
+    if (f.mutedUntil !== undefined && f.mutedUntil !== null && f.mutedUntil <= now) {
+      changed = true;
+      next[id] = { ...f, mute: false, mutedUntil: undefined };
+    } else {
+      next[id] = f;
+    }
+  }
+  return changed ? next : prev;
+}
 
 // Community: riunisce gruppi esistenti + un gruppo annunci in sola lettura.
 // Persiste in fc-communities; i gruppi membri portano communityId su Chat.
@@ -1080,7 +1124,7 @@ function Home() {
       const raw = localStorage.getItem("fc-flags");
       if (raw) {
         const parsed = JSON.parse(raw) as unknown;
-        if (parsed && typeof parsed === "object") return parsed as Record<string, ChatFlag>;
+        if (parsed && typeof parsed === "object") return sweepMutedFlags(parsed as Record<string, ChatFlag>);
       }
     } catch {
       /* keep empty */
@@ -1104,7 +1148,7 @@ function Home() {
   const [lockedUnlocked, setLockedUnlocked] = useState(false);
   // Schermata di autenticazione (PIN/biometria) per aprire la cartella delle chat bloccate.
   const [lockedAuthOpen, setLockedAuthOpen] = useState(false);
-  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
   const [forwardText, setForwardText] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -1146,6 +1190,7 @@ function Home() {
   const [speaking, setSpeaking] = useState(false);
   const [call, setCall] = useState<{ video: boolean; primaryId: string; participantIds: string[]; incoming?: boolean } | null>(null);
   const [callLog, setCallLog] = useState<CallLog[]>([]);
+  const [callLinks, setCallLinks] = useState<CallLink[]>([]);
   const [incoming, setIncoming] = useState<{ chatId: string; video: boolean } | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const voiceRef = useRef<HTMLAudioElement | null>(null);
@@ -1241,6 +1286,16 @@ function Home() {
           /* keep empty */
         }
       }
+      const rawCallLinks = localStorage.getItem("fc-call-links");
+      if (rawCallLinks) {
+        try {
+          const savedLinks = JSON.parse(rawCallLinks) as CallLink[];
+          if (Array.isArray(savedLinks))
+            setCallLinks(savedLinks.filter((l) => l && typeof l.url === "string" && typeof l.code === "string" && typeof l.at === "number").slice(0, 20));
+        } catch {
+          /* keep empty */
+        }
+      }
     } catch {
       /* keep defaults */
     }
@@ -1315,9 +1370,11 @@ function Home() {
   // Stati: stessa cadenza, elimina gli stati più vecchi di 24 ore.
   // Posizione in tempo reale: stessa cadenza, chiude le condivisioni scadute
   // (il messaggio resta nello storico come "terminata").
+  // Silenzi con durata: stessa cadenza, riattiva l'audio delle chat scadute.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
+      setFlags((prev) => sweepMutedFlags(prev, now));
       setChats((prev) => {
         let changed = false;
         const next = prev.map((c) => {
@@ -1507,6 +1564,19 @@ function Home() {
     }
   }, [callLog]);
 
+  const skipCallLinks = useRef(true);
+  useEffect(() => {
+    if (skipCallLinks.current) {
+      skipCallLinks.current = false;
+      return;
+    }
+    try {
+      localStorage.setItem("fc-call-links", JSON.stringify(callLinks));
+    } catch {
+      /* ignore */
+    }
+  }, [callLinks]);
+
   const skipStats = useRef(true);
   useEffect(() => {
     if (skipStats.current) {
@@ -1657,9 +1727,38 @@ function Home() {
       setFlags((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), pin: false, pinAt: undefined } }));
       return;
     }
+    if (key === "mute") {
+      // Menu contestuale della lista chat: interruttore rapido (per sempre / riattiva).
+      // La scelta con durata vive nel foglio della schermata Info (setMute).
+      setFlags((prev) => {
+        const current = prev[id] ?? {};
+        if (isMutedFlag(current)) {
+          const next = { ...current, mute: false };
+          delete next.mutedUntil;
+          return { ...prev, [id]: next };
+        }
+        return { ...prev, [id]: { ...current, mute: true, mutedUntil: null } };
+      });
+      return;
+    }
     setFlags((prev) => {
       const current = prev[id] ?? {};
       return { ...prev, [id]: { ...current, [key]: !current[key] } };
+    });
+  }
+
+  // Silenzia una chat con durata (null = riattiva l'audio). Usato dal foglio Info.
+  function setMute(id: string, duration: MuteDuration | null) {
+    setFlags((prev) => {
+      const current = prev[id] ?? {};
+      if (duration === null) {
+        const next = { ...current, mute: false };
+        delete next.mutedUntil;
+        return { ...prev, [id]: next };
+      }
+      const until =
+        duration === "forever" ? null : Date.now() + (duration === "8h" ? 8 * 3600 * 1000 : 7 * 24 * 3600 * 1000);
+      return { ...prev, [id]: { ...current, mute: true, mutedUntil: until } };
     });
   }
 
@@ -2033,7 +2132,7 @@ function Home() {
           { role: "user" as const, content: text },
         ]
       : [];
-    appendMine({ text, quote: replyTo ?? undefined }, undefined, text);
+    appendMine({ text, replyTo: replyTo ?? undefined }, undefined, text);
     setDraft("");
     setReplyTo(null);
     setEmojiOpen(false);
@@ -2064,7 +2163,7 @@ function Home() {
     );
     bumpStats(false);
     feedback("in");
-    if ((activeIdRef.current !== chatId || document.hidden) && !flags[chatId]?.mute) ping("Fulgor", lockedChatIds.includes(chatId) ? t("lockedChatPreview") : reply, "fulgor", "msg");
+    if ((activeIdRef.current !== chatId || document.hidden) && !isMutedFlag(flags[chatId])) ping("Fulgor", lockedChatIds.includes(chatId) ? t("lockedChatPreview") : reply, "fulgor", "msg");
     setThinking(false);
   }
 
@@ -2547,6 +2646,36 @@ function Home() {
     setIncoming({ chatId: person.id, video: Math.random() > 0.5 });
   }
 
+  // Link demo per le chiamate: codice breve, solo localStorage (max 20),
+  // apre la chiamata simulata in app — nessuna chiamata reale fuori dall'app.
+  function createCallLink() {
+    const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+    let code = "";
+    for (let i = 0; i < 8; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    const link: CallLink = { id: `call-link-${Date.now()}`, code, url: `https://fulgor.chat/call/${code}`, at: Date.now() };
+    setCallLinks((prev) => [link, ...prev].slice(0, 20));
+    setToast(t("callLinkCreated"));
+  }
+
+  function copyCallLink(link: CallLink) {
+    const write = navigator.clipboard?.writeText(link.url);
+    void Promise.resolve(write)
+      .catch(() => {
+        const area = document.createElement("textarea");
+        area.value = link.url;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      })
+      .finally(() => setToast(t("groupLinkCopied")));
+  }
+
+  function joinCallLink() {
+    // "Aprire" un link demo entra nella chiamata simulata esistente.
+    simulateIncomingCall();
+  }
+
   async function buildBackup(kind: BackupKind): Promise<BackupFile> {
     const file: BackupFile = {
       v: 1,
@@ -2708,6 +2837,10 @@ function Home() {
             setCall({ video: false, primaryId: ids[0], participantIds: ids });
           }}
           onSimulate={simulateIncomingCall}
+          links={callLinks}
+          onCreateLink={createCallLink}
+          onCopyLink={copyCallLink}
+          onJoinLink={joinCallLink}
         />
       )}
       {screen === "thread" && active && (
@@ -2842,8 +2975,9 @@ function Home() {
           wall={walls[active.id] ?? ""}
           disappearing={active.disappearing ?? 0}
           onDisappearing={setDisappearing}
-          muted={Boolean(flags[active.id]?.mute)}
-          onToggleMute={() => toggleFlag(active.id, "mute")}
+          muted={isMutedFlag(flags[active.id])}
+          mutedUntil={flags[active.id]?.mutedUntil}
+          onSetMute={(d) => setMute(active.id, d)}
           isBlocked={blocked.includes(active.id)}
           onToggleBlock={() => setBlocked((prev) => (prev.includes(active.id) ? prev.filter((item) => item !== active.id) : [...prev, active.id]))}
           isChatLocked={lockedChatIds.includes(active.id)}
@@ -3606,6 +3740,58 @@ function nameOf(chat: Chat, t: (k: CopyKey) => string) {
   return chat.nameKey ? t(chat.nameKey) : (chat.name ?? "");
 }
 
+function makeReplyRef(m: Msg, sender: string, t: (k: CopyKey) => string): ReplyRef {
+  return { id: m.id, sender, snippet: plainOf(m, t), kind: m.pay ? "pay" : (m.kind ?? "text") };
+}
+
+// L'originale citato è ancora lì e leggibile? No se eliminato (per tutti o per
+// me), se era effimero/view-once e già visto, o se è scaduto.
+function replyAvailable(orig: Msg | undefined): boolean {
+  if (!orig) return false;
+  if (orig.removed || orig.deletedForMe) return false;
+  if (orig.viewOnce && orig.viewedOnce) return false;
+  if (orig.expiresAt && orig.expiresAt <= Date.now()) return false;
+  return true;
+}
+
+// Blocco citato sopra il contenuto della bolla: nome mittente + anteprima.
+// Toccarlo scorre fino al messaggio originale. Se l'originale non c'è più,
+// mostra "Messaggio non disponibile" senza rompersi. Il nome è in oro sulle
+// bolle ricevute; sulle proprie (già dorate) è scuro, altrimenti sarebbe
+// invisibile.
+function ReplyQuoteBlock({
+  replyTo,
+  messages,
+  mine,
+  t,
+  onJump,
+}: {
+  replyTo: ReplyRef;
+  messages: Msg[];
+  mine: boolean;
+  t: (k: CopyKey) => string;
+  onJump: (id: string) => void;
+}) {
+  const available = replyAvailable(messages.find((x) => x.id === replyTo.id));
+  if (!available) {
+    return (
+      <span className={`mb-1 block truncate rounded-lg border-s-2 px-2 py-1 text-xs italic opacity-70 ${mine ? "border-black/40 bg-black/10" : "border-accent bg-black/20"}`}>
+        {t("replyUnavailable")}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onJump(replyTo.id)}
+      className={`mb-1 block w-full truncate rounded-lg border-s-2 px-2 py-1 text-start ${mine ? "border-black/40 bg-black/10" : "border-accent bg-black/20"}`}
+    >
+      <span className={`block truncate text-xs font-semibold ${mine ? "text-ink" : "text-accent"}`}>{replyTo.sender}</span>
+      <span className="block truncate text-xs opacity-70">{replyTo.snippet}</span>
+    </button>
+  );
+}
+
 function previewOf(chat: Chat, t: (k: CopyKey) => string) {
   if (chat.previewRaw) return chat.previewRaw;
   return chat.previewKey ? t(chat.previewKey) : "";
@@ -4171,7 +4357,7 @@ function Chats({
                   {c.channel && <BadgeCheck size={14} className="shrink-0 text-accent" />}
                   {flags[c.id]?.pin && <Pin size={12} className="shrink-0 text-accent" />}
                   {lockedChatIds.includes(c.id) && <Lock size={12} className="shrink-0 text-accent" />}
-                  {flags[c.id]?.mute && <BellOff size={12} className="shrink-0 text-faint" />}
+                  {isMutedFlag(flags[c.id]) && <BellOff size={12} className="shrink-0 text-faint" />}
                 </span>
                 <span className="shrink-0 text-xs text-faint">{timeOf(c, t)}</span>
               </span>
@@ -4186,7 +4372,7 @@ function Chats({
                   )}
               </span>
             </span>
-            {c.unread > 0 && !flags[c.id]?.mute && !lockedChatIds.includes(c.id) && (
+            {c.unread > 0 && !isMutedFlag(flags[c.id]) && !lockedChatIds.includes(c.id) && (
               <span className="grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-xs font-semibold text-ink">
                 {c.unread}
               </span>
@@ -4227,7 +4413,7 @@ function Chats({
                       setMenuId(null);
                     }}
                   >
-                    {t(key === "pin" ? (flags[menuId]?.pin ? "pinOff" : "pinOn") : key === "mute" ? (flags[menuId]?.mute ? "muteOff" : "muteOn") : flags[menuId]?.archive ? "archiveOff" : "archiveOn")}
+                    {t(key === "pin" ? (flags[menuId]?.pin ? "pinOff" : "pinOn") : key === "mute" ? (isMutedFlag(flags[menuId]) ? "muteOff" : "muteOn") : flags[menuId]?.archive ? "archiveOff" : "archiveOn")}
                   </button>
                 ))}
                 <button
@@ -4430,8 +4616,8 @@ function Thread({
   onPotClose: (messageId: string) => void;
   meName: string;
   allContacts: Chat[];
-  replyTo: string | null;
-  onReply: (quote: string | null) => void;
+  replyTo: ReplyRef | null;
+  onReply: (ref: ReplyRef | null) => void;
   onForward: (text: string) => void;
   onReact: (messageId: string, emoji: string) => void;
   onChannelReact: (messageId: string, emoji: string) => void;
@@ -4487,6 +4673,7 @@ function Thread({
   const bootStream = useRef<MediaStream | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [actionId, setActionId] = useState<string | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [infoId, setInfoId] = useState<string | null>(null);
@@ -4527,6 +4714,15 @@ function Thread({
     .filter((message) => !find.trim() || plainOf(message, t).toLowerCase().includes(find.trim().toLowerCase()));
   const bubble =
     textScale === "s" ? "text-[13px]" : textScale === "l" ? "text-[18px]" : "text-[15px]";
+
+  // Salto alla citazione: scorre fino al messaggio originale e lo evidenzia.
+  function jumpToMessage(id: string) {
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashId(id);
+    window.setTimeout(() => setFlashId((cur) => (cur === id ? null : cur)), 1600);
+  }
 
   const lastPhotoSize = useRef(0);
 
@@ -4987,7 +5183,8 @@ function Thread({
         {visibleMessages.map((m) => (
           <div
             key={m.id}
-            className={`flex max-w-full flex-col ${m.mine ? "items-end" : "items-start"}`}
+            id={`msg-${m.id}`}
+            className={`flex max-w-full flex-col ${m.mine ? "items-end" : "items-start"}${flashId === m.id ? " rounded-2xl ring-2 ring-accent/70" : ""}`}
             onPointerDown={(e) => {
               if (m.removed) return;
               holdAt.current = { x: e.clientX, y: e.clientY };
@@ -5015,6 +5212,7 @@ function Thread({
                 <div className="max-w-[78%] rounded-2xl bg-raised px-3 py-2 text-sm italic text-muted">{m.text}</div>
               ) : m.pay ? (
                 <div className={`w-[78%] rounded-2xl border border-accent bg-surface p-3${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
+                  {m.replyTo && <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />}
                   <p className="flex items-center gap-2 whitespace-nowrap text-sm font-medium text-accent">
                     <Zap size={14} /> {t("fulgorSent")}
                   </p>
@@ -5024,6 +5222,11 @@ function Thread({
                 </div>
               ) : m.kind === "sticker" || m.kind === "gif" ? (
                 <div className={`relative${actionId === m.id ? " rounded-2xl ring-2 ring-accent/70" : ""}`}>
+                  {m.replyTo && (
+                    <span className={`mb-1 block ${m.kind === "sticker" ? "w-28" : "max-w-[220px]"}`}>
+                      <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />
+                    </span>
+                  )}
                   <img src={m.mediaUrl} alt={m.kind === "gif" ? t("gif") : t("stickers")} loading="lazy" decoding="async" className={m.kind === "sticker" ? "h-28 w-28 object-contain" : "max-h-48 max-w-[220px] rounded-2xl"} />
                   <button type="button" className="absolute bottom-1 start-1 grid h-8 w-8 place-items-center rounded-full bg-black/50 text-white" aria-label={t("folderSave")} onClick={() => void saveToPhone([{ url: m.mediaUrl!, kind: m.kind! }]).then((result) => result === "ok" && setShareNote(t("folderSaved")))}>
                     <Download size={14} />
@@ -5042,7 +5245,11 @@ function Thread({
               ) : m.kind === "doc" || m.kind === "location" || m.kind === "livelocation" || m.kind === "contact" || m.kind === "poll" || m.kind === "request" || m.kind === "split" || m.kind === "pot" ? (
                 <div className={`w-[78%] rounded-2xl px-3 py-2 ${m.mine ? "bg-accent text-ink" : "bg-raised text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
                   {m.forwarded && <p className="mb-1 text-xs italic opacity-70">{t("forwarded")}</p>}
-                  {m.quote && <p className={`mb-1 truncate rounded-lg px-2 py-1 text-xs ${m.mine ? "bg-black/10" : "bg-black/20"}`}>{m.quote}</p>}
+                  {m.replyTo ? (
+                    <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />
+                  ) : (
+                    m.quote && <p className={`mb-1 truncate rounded-lg px-2 py-1 text-xs ${m.mine ? "bg-black/10" : "bg-black/20"}`}>{m.quote}</p>
+                  )}
                   {m.kind === "doc" && (
                     <a href={m.mediaUrl} download={m.fileName} className="flex items-center gap-3">
                       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/10">
@@ -5291,7 +5498,11 @@ function Thread({
                   className={`max-w-[78%] whitespace-pre-wrap rounded-2xl px-3 py-2 leading-snug ${bubble} ${m.mine ? "bg-accent text-ink" : "bg-raised text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}
                 >
                   {m.forwarded && <p className="mb-1 text-xs italic opacity-70">{t("forwarded")}</p>}
-                  {m.quote && <p className={`mb-1 truncate rounded-lg px-2 py-1 text-xs ${m.mine ? "bg-black/10" : "bg-black/20"}`}>{m.quote}</p>}
+                  {m.replyTo ? (
+                    <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />
+                  ) : (
+                    m.quote && <p className={`mb-1 truncate rounded-lg px-2 py-1 text-xs ${m.mine ? "bg-black/10" : "bg-black/20"}`}>{m.quote}</p>
+                  )}
                   {m.viewOnce && (m.kind === "photo" || m.kind === "video" || m.kind === "mini") && (
                     <span className="block">
                       {m.viewedOnce ? (
@@ -5418,7 +5629,7 @@ function Thread({
                   ))}
                 </div>
                 <div className="flex items-center gap-1">
-                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("reply")} onClick={() => { onReply(plainOf(m, t)); setActionId(null); }}>
+                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("reply")} onClick={() => { onReply(makeReplyRef(m, m.mine ? t("splitYou") : nameOf(chat, t), t)); setActionId(null); }}>
                     <CornerUpLeft size={14} />
                   </button>
                   <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("forward")} onClick={() => { onForward(plainOf(m, t)); setActionId(null); }}>
@@ -5473,6 +5684,13 @@ function Thread({
                     <Trash2 size={14} />
                   </button>
                 </div>
+                <button
+                  type="button"
+                  className="flex items-center gap-2 rounded-full bg-raised px-3 py-2 text-sm text-fg"
+                  onClick={() => { onReply(makeReplyRef(m, m.mine ? t("splitYou") : nameOf(chat, t), t)); setActionId(null); }}
+                >
+                  <Reply size={16} /> {t("reply")}
+                </button>
               </div>
             )}
             {deleteId === m.id && (
@@ -5735,8 +5953,8 @@ function Thread({
         <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-2">
           <span className="w-1 self-stretch rounded-full bg-accent" />
           <span className="min-w-0 flex-1">
-            <span className="block text-xs font-medium text-accent">{t("reply")}</span>
-            <span className="block truncate text-sm text-muted">{replyTo}</span>
+            <span className="block text-xs font-medium text-accent">{replyTo.sender}</span>
+            <span className="block truncate text-sm text-muted">{replyTo.snippet}</span>
           </span>
           <button className="grid h-8 w-8 place-items-center text-faint" onClick={() => onReply(null)} aria-label={t("voiceClose")}>
             <X size={16} />
@@ -10226,6 +10444,10 @@ function CallsScreen({
   onCallBack,
   onGroupCall,
   onSimulate,
+  links,
+  onCreateLink,
+  onCopyLink,
+  onJoinLink,
 }: {
   t: (k: CopyKey) => string;
   people: Chat[];
@@ -10236,6 +10458,10 @@ function CallsScreen({
   onCallBack: (entry: CallLog) => void;
   onGroupCall: (ids: string[]) => void;
   onSimulate: () => void;
+  links: CallLink[];
+  onCreateLink: () => void;
+  onCopyLink: (link: CallLink) => void;
+  onJoinLink: (link: CallLink) => void;
 }) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [groupPicked, setGroupPicked] = useState<string[]>([]);
@@ -10246,6 +10472,13 @@ function CallsScreen({
     const sameDay = d.toDateString() === today.toDateString();
     const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return sameDay ? time : `${d.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${time}`;
+  }
+
+  function linkTime(at: number) {
+    const d = new Date(at);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return sameDay ? `${t("callLinkToday")} ${time}` : `${d.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${time}`;
   }
 
   return (
