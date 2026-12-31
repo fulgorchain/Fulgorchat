@@ -3314,6 +3314,7 @@ function Home() {
           textScale={textScale}
           wall={walls[active.id] ?? ""}
           fallbackWall={wall}
+          themeBackground={theme.background}
           onWall={(value) => {
             setWalls((prev) => {
               const next = { ...prev };
@@ -5360,6 +5361,7 @@ function Thread({
   textScale,
   wall,
   fallbackWall,
+  themeBackground,
   onWall,
   onMedia,
   onMicFail,
@@ -5427,6 +5429,7 @@ function Thread({
   textScale: "s" | "m" | "l";
   wall: string;
   fallbackWall: string;
+  themeBackground: string;
   onWall: (value: string) => void;
   onMedia: (kind: MediaKind, url: string, duration?: number, extra?: Partial<Msg>) => void;
   onMicFail: () => void;
@@ -6242,7 +6245,8 @@ function Thread({
         }}
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain bg-bg px-3 py-4"
         style={(() => {
-          const bg = wall || fallbackWall;
+          // Precedenza sfondo thread: per-chat > tema > globale.
+          const bg = wall || themeBackground || fallbackWall;
           if (!bg) return undefined;
           return bg.startsWith("data:") || bg.startsWith("/") || bg.startsWith("http")
             ? { backgroundImage: `url(${bg})`, backgroundSize: "cover", backgroundPosition: "center" }
@@ -12436,7 +12440,7 @@ function ThemesScreen({
                   aria-pressed={active}
                   onClick={() => onPick(item.id)}
                   className={`overflow-hidden rounded-2xl text-start ${active ? "ring-2 ring-accent" : "ring-1 ring-line"}`}
-                  style={{ background: c.bg }}
+                  style={{ backgroundColor: c.bg, backgroundImage: `url(${item.background})`, backgroundSize: "cover", backgroundPosition: "center" }}
                 >
                   <span className="flex flex-col items-start gap-1.5 p-2.5">
                     <span className="max-w-[85%] rounded-xl px-2 py-1 text-[11px] leading-tight" style={{ background: c.raised, color: c.fg }}>
