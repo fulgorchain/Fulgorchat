@@ -389,12 +389,56 @@ const STICKER_PACKS: StickerPack[] = [
   },
 ];
 const GIFS = [
-  { id: "bolt", src: "/gifs/bolt.gif", tags: "fulmine lightning bolt fulgor" },
-  { id: "heart", src: "/gifs/heart.gif", tags: "cuore heart love" },
-  { id: "coin", src: "/gifs/coin.gif", tags: "moneta coin fulgor gold" },
-  { id: "fire", src: "/gifs/fire.gif", tags: "fuoco fire" },
-  { id: "stars", src: "/gifs/stars.gif", tags: "stelle stars" },
-  { id: "thumb", src: "/gifs/thumb.gif", tags: "ok like pollice thumb" },
+  { id: "felice", src: "/gifs/fulgo-felice.gif", tags: "felice happy gioia joy allegro contento" },
+  { id: "risata", src: "/gifs/fulgo-risata.gif", tags: "risata ridere laugh laughing divertente ahah" },
+  { id: "amore", src: "/gifs/fulgo-amore.gif", tags: "amore love innamorato cuore heart" },
+  { id: "bacio", src: "/gifs/fulgo-bacio.gif", tags: "bacio kiss baciare" },
+  { id: "abbraccio", src: "/gifs/fulgo-abbraccio.gif", tags: "abbraccio hug abbracciare" },
+  { id: "wow", src: "/gifs/fulgo-wow.gif", tags: "wow sorpresa surprised stupito incredibile" },
+  { id: "triste", src: "/gifs/fulgo-triste.gif", tags: "triste sad piangere cry pianto" },
+  { id: "arrabbiato", src: "/gifs/fulgo-arrabbiato.gif", tags: "arrabbiato angry rabbia furioso" },
+  { id: "paura", src: "/gifs/fulgo-paura.gif", tags: "paura scared spaventato fear" },
+  { id: "pensa", src: "/gifs/fulgo-pensa.gif", tags: "pensa pensare think pensiero" },
+  { id: "occhiolino", src: "/gifs/fulgo-occhiolino.gif", tags: "occhiolino wink strizzatina" },
+  { id: "fiero", src: "/gifs/fulgo-fiero.gif", tags: "fiero proud orgoglioso" },
+  { id: "festa", src: "/gifs/fulgo-festa.gif", tags: "festa party festeggiare celebrate coriandoli" },
+  { id: "applausi", src: "/gifs/fulgo-applausi.gif", tags: "applausi clap bravo applause" },
+  { id: "brindisi", src: "/gifs/fulgo-brindisi.gif", tags: "brindisi brindare cheers toast cin cin" },
+  { id: "regalo", src: "/gifs/fulgo-regalo.gif", tags: "regalo gift dono presente" },
+  { id: "cuore", src: "/gifs/fulgo-cuore.gif", tags: "cuore heart amore love" },
+  { id: "ok", src: "/gifs/fulgo-ok.gif", tags: "ok va bene thumbs up pollice bene" },
+  { id: "vittoria", src: "/gifs/fulgo-vittoria.gif", tags: "vittoria victory vincere trofeo win" },
+  { id: "ballo", src: "/gifs/fulgo-ballo.gif", tags: "ballo ballare dance dancing" },
+  { id: "rock", src: "/gifs/fulgo-rock.gif", tags: "rock corna musica music" },
+  { id: "nanna", src: "/gifs/fulgo-nanna.gif", tags: "nanna dormire sleep dorme notte buonanotte" },
+  { id: "sbadiglio", src: "/gifs/fulgo-sbadiglio.gif", tags: "sbadiglio yawn sonno stanco" },
+  { id: "imbarazzo", src: "/gifs/fulgo-imbarazzo.gif", tags: "imbarazzo embarrassed vergogna" },
+  { id: "caffe", src: "/gifs/fulgo-caffe.gif", tags: "caffe coffee colazione breakfast" },
+  { id: "telefono", src: "/gifs/fulgo-telefono.gif", tags: "telefono phone chiamata call" },
+  { id: "musica", src: "/gifs/fulgo-musica.gif", tags: "musica music cuffie headphones canzone" },
+  { id: "libro", src: "/gifs/fulgo-libro.gif", tags: "libro book leggere read" },
+  { id: "palestra", src: "/gifs/fulgo-palestra.gif", tags: "palestra gym sport allenamento" },
+  { id: "guida", src: "/gifs/fulgo-guida.gif", tags: "guida guidare drive auto car macchina" },
+  { id: "laptop", src: "/gifs/fulgo-laptop.gif", tags: "laptop computer lavoro work pc" },
+  { id: "selfie", src: "/gifs/fulgo-selfie.gif", tags: "selfie foto photo" },
+  { id: "chef", src: "/gifs/fulgo-chef.gif", tags: "chef cucina cucinare cooking cuoco" },
+  { id: "shopping", src: "/gifs/fulgo-shopping.gif", tags: "shopping acquisti spese buste" },
+  { id: "viaggio", src: "/gifs/fulgo-viaggio.gif", tags: "viaggio travel valigia vacanza" },
+  { id: "pizza", src: "/gifs/fulgo-pizza.gif", tags: "pizza cibo food mangiare" },
+  { id: "buongiorno", src: "/gifs/fulgo-buongiorno.gif", tags: "buongiorno good morning sole sun" },
+  { id: "buonanotte", src: "/gifs/fulgo-buonanotte.gif", tags: "buonanotte good night luna moon" },
+  { id: "ciao", src: "/gifs/fulgo-ciao.gif", tags: "ciao hello saluto wave" },
+  { id: "grazie", src: "/gifs/fulgo-grazie.gif", tags: "grazie thank you thanks" },
+  { id: "scusa", src: "/gifs/fulgo-scusa.gif", tags: "scusa sorry scusami perdono" },
+  { id: "auguri", src: "/gifs/fulgo-auguri.gif", tags: "auguri birthday compleanno torta" },
+  { id: "forza", src: "/gifs/fulgo-forza.gif", tags: "forza dai coraggio cheer" },
+  { id: "zen", src: "/gifs/fulgo-zen.gif", tags: "zen calma meditare calm relax" },
+  { id: "idea", src: "/gifs/fulgo-idea.gif", tags: "idea lampadina light bulb" },
+  { id: "amicizia", src: "/gifs/fulgo-amicizia.gif", tags: "amicizia friendship amici friends" },
+  { id: "razzo", src: "/gifs/fulgo-razzo.gif", tags: "razzo rocket spazio space" },
+  { id: "pioggia", src: "/gifs/fulgo-pioggia.gif", tags: "pioggia rain ombrello umbrella" },
+  { id: "soldi", src: "/gifs/fulgo-soldi.gif", tags: "soldi money ricco cash monete" },
+  { id: "super", src: "/gifs/fulgo-super.gif", tags: "super supereroe superhero mantello" },
 ];
 const WALL_COLORS = ["", "#101820", "#1a1408", "#12161c", "#182016", "#1c1218", "#0e1a22", "#24180e"];
 
@@ -5463,6 +5507,9 @@ function Thread({
   const msgHold = useRef<number | null>(null);
   // Swipe-right-to-reply (stile WhatsApp): trascina la bolla a destra per citarla.
   const swipeStart = useRef<{ id: string; x: number; y: number; dx: number } | null>(null);
+  // Pulsante video nel composer (doppio gesto): Y di partenza del tocco per
+  // distinguere tap (videochiamata) da scorrimento su (videomessaggio).
+  const videoBtnY = useRef<number | null>(null);
   const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
   const [editSrc, setEditSrc] = useState<string | null>(null);
   const [tray, setTray] = useState<"emoji" | "sticker" | "gif">("emoji");
@@ -6045,9 +6092,6 @@ function Thread({
             <>
               <button className="grid h-11 w-11 place-items-center text-accent" onClick={onCall} aria-label={t("voiceCall")}>
                 <Phone size={20} />
-              </button>
-              <button className="grid h-11 w-11 place-items-center text-accent" onClick={onVideo} aria-label={t("videoCall")}>
-                <Video size={20} />
               </button>
             </>
           )}
@@ -7127,7 +7171,26 @@ function Thread({
           </button>
         )}
         {!draft.trim() && !recording && (
-          <button className="grid h-11 w-11 shrink-0 place-items-center text-accent" onClick={() => void openVm()} aria-label={t("videomsg")} title={t("videomsg")}>
+          <button
+            className="grid h-11 w-11 shrink-0 touch-none place-items-center text-accent"
+            onPointerDown={(e) => {
+              videoBtnY.current = e.clientY;
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerUp={(e) => {
+              const startY = videoBtnY.current;
+              videoBtnY.current = null;
+              // Scorrimento verso l'alto (>40px): videomessaggio tondo; tocco
+              // o spostamento piccolo: videochiamata.
+              if (startY !== null && startY - e.clientY > 40) void openVm();
+              else onVideo();
+            }}
+            onPointerCancel={() => {
+              videoBtnY.current = null;
+            }}
+            aria-label={t("videoCall")}
+            title={t("videoCallHint")}
+          >
             <Video size={20} />
           </button>
         )}
