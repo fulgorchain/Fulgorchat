@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FulgorChat</string>
+    <string name="title_activity_main">FulgorChat</string>
+    <string name="package_name">com.fulgorchain.fulgorchat</string>
+    <string name="custom_url_scheme">com.fulgorchain.fulgorchat</string>
+</resources>

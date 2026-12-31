@@ -1,0 +1,14 @@
+{
+	"appId": "com.fulgorchain.fulgorchat",
+	"appName": "FulgorChat",
+	"webDir": "dist-capacitor",
+	"packageClassList": [
+		"CAPCameraPlugin",
+		"FilesystemPlugin",
+		"HapticsPlugin",
+		"PushNotificationsPlugin",
+		"SharePlugin",
+		"SplashScreenPlugin",
+		"StatusBarPlugin"
+	]
+}

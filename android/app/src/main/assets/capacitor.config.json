@@ -1,0 +1,5 @@
+{
+	"appId": "com.fulgorchain.fulgorchat",
+	"appName": "FulgorChat",
+	"webDir": "dist-capacitor"
+}

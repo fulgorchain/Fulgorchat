@@ -166,7 +166,14 @@ export default defineConfig(({ command, isPreview }) => ({
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
-    tanstackStart(),
+    tanstackStart({
+      // Store builds (Capacitor) need a static, client-only build:
+      // `npm run build:capacitor` prerenders the app shell to `dist-capacitor/`
+      // (SPA mode). The Vercel build is unchanged (SSR via Nitro).
+      ...(process.env.CAPACITOR_BUILD === "1"
+        ? { spa: { enabled: true } }
+        : {}),
+    }),
     ...(command === "build" || isPreview
       ? [
           nitro({
