@@ -115,6 +115,11 @@ https://fulgorchat.vercel.app/privacy.html.
   `store-spa-smoke.mjs`, 4/5 — un solo errore recuperabile di
   idratazione React #418 all'avvio a freddo, l'app si riprende da sola
   e funziona; documentato, non bloccante).
-- AAB Android: vedi `store-release-checklist.md` (serve JDK 17 +
-  Android SDK; installazione in corso in questa macchina, da verificare).
+- AAB Android: toolchain installata in questa macchina (JDK 17, SDK
+  Android 36, Gradle 9.8.2), MA la compilazione è BLOCCATA qui: i
+  processi Java non raggiungono internet in questa sandbox
+  (permesso `other_tcp` = Deny; Gradle non scarica le dipendenze).
+  Vedi `store-release-checklist.md`, sezione Android, "BLOCCO AAB".
+  Sblocco: cambiare il permesso in Muse, oppure compilare su un
+  computer con internet normale.
 - App iOS: serve un Mac con Xcode (qui non si può compilare).
