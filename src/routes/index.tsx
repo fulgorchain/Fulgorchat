@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Archive,
   ArrowDownLeft,
@@ -5587,9 +5587,6 @@ function Thread({
   const msgHold = useRef<number | null>(null);
   // Swipe-right-to-reply (stile WhatsApp): trascina la bolla a destra per citarla.
   const swipeStart = useRef<{ id: string; x: number; y: number; dx: number } | null>(null);
-  // Pulsante video nel composer (doppio gesto): Y di partenza del tocco per
-  // distinguere tap (videochiamata) da scorrimento su (videomessaggio).
-  const videoBtnY = useRef<number | null>(null);
   const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
   const [editSrc, setEditSrc] = useState<string | null>(null);
   const [tray, setTray] = useState<"emoji" | "sticker" | "gif">("emoji");
@@ -6116,9 +6113,21 @@ function Thread({
     }
   }
 
+  // Sfondo a tutto schermo (per-chat > tema > globale): applicato al contenitore
+  // esterno della chat, così copre header, messaggi e compositore senza tagli.
+  const threadBg = wall || themeBackground || fallbackWall;
+  const threadBgStyle: CSSProperties | undefined = !threadBg
+    ? undefined
+    : threadBg.startsWith("data:") || threadBg.startsWith("/") || threadBg.startsWith("http")
+      ? { backgroundImage: `url(${threadBg})`, backgroundSize: "cover", backgroundPosition: "center" }
+      : { background: threadBg };
+  // Velo traslucido per header/compositore e strisce informative: lascia vedere
+  // lo sfondo dietro ma tiene leggibili testi e icone su tutti gli sfondi.
+  const veilStyle: CSSProperties = { backgroundColor: "color-mix(in srgb, var(--color-bg) 62%, transparent)" };
+
   return (
-    <section className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-bg text-fg">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-line bg-bg px-1 py-1">
+    <section className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-bg text-fg" style={threadBgStyle}>
+      <header className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-line px-1 py-1" style={veilStyle}>
         <button className="grid h-11 w-11 shrink-0 place-items-center text-accent" onClick={onBack} aria-label={t("back")}>
           <ChevronLeft />
         </button>
@@ -6173,12 +6182,15 @@ function Thread({
               <button className="grid h-11 w-11 place-items-center text-accent" onClick={onCall} aria-label={t("voiceCall")}>
                 <Phone size={20} />
               </button>
+              <button className="grid h-11 w-11 place-items-center text-accent" onClick={onVideo} aria-label={t("videoCall")} title={t("videoCall")}>
+                <Video size={20} />
+              </button>
             </>
           )}
         </div>
       </header>
       {findOpen && (
-        <label className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-4 text-muted">
+        <label className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4 text-muted" style={veilStyle}>
           <Search size={16} />
           <input
             value={find}
@@ -6189,19 +6201,19 @@ function Thread({
         </label>
       )}
       {chat.agent && clip && (
-        <div className="flex shrink-0 justify-center border-b border-line bg-bg py-3">
+        <div className="flex shrink-0 justify-center border-b border-line py-3" style={veilStyle}>
           <FulgorPet clip={clip} poster={skin} pulse={speaking ? pulse : 0} line={petLine} onTap={pokePet} />
         </div>
       )}
-      {chat.private && <p className="shrink-0 bg-surface px-4 py-2 text-center text-xs text-accent">{t("privateOn")}</p>}
+      {chat.private && <p className="shrink-0 px-4 py-2 text-center text-xs text-accent" style={veilStyle}>{t("privateOn")}</p>}
       {chat.disappearing ? (
-        <p className="flex shrink-0 items-start justify-center gap-1.5 bg-surface px-4 py-2 text-center text-xs text-accent">
+        <p className="flex shrink-0 items-start justify-center gap-1.5 px-4 py-2 text-center text-xs text-accent" style={veilStyle}>
           <Timer size={12} className="mt-0.5 shrink-0" />
           <span>{t("disappearingBanner", { time: disappearLabel(chat.disappearing, t) })}</span>
         </p>
       ) : null}
       {hint && (
-        <div className="flex shrink-0 items-center gap-2 bg-surface px-4 py-2 text-xs text-muted">
+        <div className="flex shrink-0 items-center gap-2 px-4 py-2 text-xs text-muted" style={veilStyle}>
           <span className="min-w-0 flex-1">{t("longPressHint")}</span>
           <button type="button" className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-muted" onClick={onDismissHint} aria-label={t("voiceClose")}>
             <X size={14} />
@@ -6209,7 +6221,7 @@ function Thread({
         </div>
       )}
       {pinnedMessages.length > 0 && (
-        <div className="shrink-0 border-b border-line bg-surface px-3 py-2" role="region" aria-label={t("pinnedMsgs")}>
+        <div className="shrink-0 border-b border-line px-3 py-2" role="region" aria-label={t("pinnedMsgs")} style={veilStyle}>
           <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
             <Pin size={12} />
             {t("pinnedMsgs")}
@@ -6243,15 +6255,7 @@ function Thread({
           stick.current = near;
           setAway((current) => (current === !near ? current : !near));
         }}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain bg-bg px-3 py-4"
-        style={(() => {
-          // Precedenza sfondo thread: per-chat > tema > globale.
-          const bg = wall || themeBackground || fallbackWall;
-          if (!bg) return undefined;
-          return bg.startsWith("data:") || bg.startsWith("/") || bg.startsWith("http")
-            ? { backgroundImage: `url(${bg})`, backgroundSize: "cover", backgroundPosition: "center" }
-            : { background: bg };
-        })()}
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain bg-transparent px-3 py-4"
       >
         <p className="mx-auto rounded-full bg-raised px-3 py-1 text-xs text-muted">{t("today")}</p>
         {chat.messages.length === 0 && <p className="py-8 text-center text-sm text-muted">{t("emptyThread")}</p>}
@@ -7131,7 +7135,7 @@ function Thread({
       )}
       {shareNote && <p className="px-4 pb-1 text-center text-sm text-accent">{shareNote}</p>}
       {replyTo && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-2">
+        <div className="flex shrink-0 items-center gap-2 border-t border-line px-3 py-2" style={veilStyle}>
           <span className="w-1 self-stretch rounded-full bg-accent" />
           <span className="min-w-0 flex-1">
             <span className="block text-xs font-medium text-accent">{replyTo.sender}</span>
@@ -7143,7 +7147,7 @@ function Thread({
         </div>
       )}
       {canWrite ? (
-      <div className={`relative flex shrink-0 items-center gap-0.5 border-t border-line bg-bg px-1 py-2 pb-[max(1rem,env(safe-area-inset-bottom))] ${mentionOpen ? "z-40" : ""}`}>
+      <div className={`relative flex shrink-0 items-center gap-0.5 border-t border-line px-1 py-2 pb-[max(1rem,env(safe-area-inset-bottom))] ${mentionOpen ? "z-40" : ""}`} style={veilStyle}>
         {mentionOpen && (
           <>
             <div className="fixed inset-0 z-30" onPointerDown={() => setMentionClosed(true)} />
@@ -7258,30 +7262,6 @@ function Thread({
           </button>
           </>
         )}
-        {!draft.trim() && !recording && (
-          <button
-            className="grid h-10 w-10 shrink-0 touch-none place-items-center text-accent"
-            onPointerDown={(e) => {
-              videoBtnY.current = e.clientY;
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerUp={(e) => {
-              const startY = videoBtnY.current;
-              videoBtnY.current = null;
-              // Scorrimento verso l'alto (>40px): videomessaggio tondo; tocco
-              // o spostamento piccolo: videochiamata.
-              if (startY !== null && startY - e.clientY > 40) void openVm();
-              else onVideo();
-            }}
-            onPointerCancel={() => {
-              videoBtnY.current = null;
-            }}
-            aria-label={t("videoCall")}
-            title={t("videoCallHint")}
-          >
-            <Video size={20} />
-          </button>
-        )}
         {draft.trim() && !recording ? (
           <button
             className="grid h-10 w-10 touch-none place-items-center rounded-full bg-accent text-ink"
@@ -7326,7 +7306,7 @@ function Thread({
         )}
       </div>
       ) : (
-        <p className="flex shrink-0 items-center justify-center gap-2 border-t border-line bg-surface px-4 py-3 text-center text-xs text-muted">
+        <p className="flex shrink-0 items-center justify-center gap-2 border-t border-line px-4 py-3 text-center text-xs text-muted" style={veilStyle}>
           {chat.channel ? <Megaphone size={14} /> : <Shield size={14} />} {chat.channel ? t("channelReadOnly") : t("groupOnlyAdminsWrite")}
         </p>
       )}
