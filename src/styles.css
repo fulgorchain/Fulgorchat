@@ -59,6 +59,13 @@ select {
   animation: status-spin 2.8s linear infinite;
 }
 
+/* Trasparenza fumetti: solo lo sfondo diventa trasparente, il testo resta
+   sempre opaco. --bubble-alpha è una percentuale (20%–100%) impostata
+   sull'elemento radice dell'app dalle Impostazioni. */
+.bubble-mine { background-color: color-mix(in srgb, var(--color-accent) var(--bubble-alpha, 100%), transparent); }
+.bubble-theirs { background-color: color-mix(in srgb, var(--color-raised) var(--bubble-alpha, 100%), transparent); }
+.bubble-surface { background-color: color-mix(in srgb, var(--color-surface) var(--bubble-alpha, 100%), transparent); }
+
 /* Carta regalo: si apre con un leggero ingrandimento e raddrizzamento. */
 @keyframes gift-open {
   from {

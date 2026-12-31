@@ -320,6 +320,13 @@ function presenceKey(presence: Presence): CopyKey {
   return "presenceOnline";
 }
 
+// Trasparenza fumetti (0.2–1, default 1 = opachi): si applica solo allo
+// sfondo delle bolle, mai al testo.
+function clampBubbleOpacity(v: number) {
+  if (!Number.isFinite(v)) return 1;
+  return Math.min(1, Math.max(0.2, v));
+}
+
 // Scadenza di un nuovo messaggio in una chat con messaggi effimeri attivi.
 function expiryFor(chat: Chat): number | undefined {
   if (!chat.disappearing) return undefined;
@@ -441,6 +448,30 @@ const GIFS = [
   { id: "super", src: "/gifs/fulgo-super.gif", tags: "super supereroe superhero mantello" },
 ];
 const WALL_COLORS = ["", "#101820", "#1a1408", "#12161c", "#182016", "#1c1218", "#0e1a22", "#24180e"];
+
+// Sfondi immagine per le chat (public/wallpapers/): scuri con accenti oro, tema Fulgor.
+const WALLPAPERS = [
+  { src: "/wallpapers/wall-01.jpg", name: "Onde d'oro" },
+  { src: "/wallpapers/wall-02.jpg", name: "Bokeh dorato" },
+  { src: "/wallpapers/wall-03.jpg", name: "Città di notte" },
+  { src: "/wallpapers/wall-04.jpg", name: "Fulmine" },
+  { src: "/wallpapers/wall-05.jpg", name: "Montagne dorate" },
+  { src: "/wallpapers/wall-06.jpg", name: "Lucciole" },
+  { src: "/wallpapers/wall-07.jpg", name: "Art déco" },
+  { src: "/wallpapers/wall-08.jpg", name: "Mare profondo" },
+  { src: "/wallpapers/wall-09.jpg", name: "Marmo nero" },
+  { src: "/wallpapers/wall-10.jpg", name: "Rami di fulmine" },
+  { src: "/wallpapers/wall-11.jpg", name: "Minimal" },
+  { src: "/wallpapers/wall-12.jpg", name: "Nebulosa" },
+  { src: "/wallpapers/wall-13.jpg", name: "Aurora" },
+  { src: "/wallpapers/wall-14.jpg", name: "Onde dorate" },
+  { src: "/wallpapers/wall-15.jpg", name: "Dune" },
+  { src: "/wallpapers/wall-16.jpg", name: "Circuito" },
+  { src: "/wallpapers/wall-17.jpg", name: "Fumo dorato" },
+  { src: "/wallpapers/wall-18.jpg", name: "Foglie dorate" },
+  { src: "/wallpapers/wall-19.jpg", name: "Tempesta" },
+  { src: "/wallpapers/wall-20.jpg", name: "Costellazione" },
+];
 
 // Chat speciale "Messaggi salvati" (chat con se stessi, come Telegram/Signal):
 // sta sempre in cima alla lista. Se l'utente la archivia o la elimina viene
@@ -645,6 +676,7 @@ type BackupFile = {
     vibrateOn?: boolean;
     enterSends?: boolean;
     textScale?: "s" | "m" | "l";
+    bubbleOpacity?: number;
     wall?: string;
     walls?: Record<string, string>;
     voiceId?: string;
@@ -1249,6 +1281,8 @@ function Home() {
   // Icona Mercato crypto in lista chat (default ON; si nasconde dalle Impostazioni).
   const [showMarket, setShowMarket] = useState(true);
   const [marketOpen, setMarketOpen] = useState(false);
+  // Trasparenza fumetti (0.2–1, default 1 = opachi).
+  const [bubbleOpacity, setBubbleOpacity] = useState(1);
   const [notifMsg, setNotifMsg] = useState(true);
   const [notifGroup, setNotifGroup] = useState(true);
   const [notifCall, setNotifCall] = useState(true);
@@ -1504,6 +1538,7 @@ function Home() {
         if (typeof savedPrefs.autoBackup === "boolean") setAutoBackup(savedPrefs.autoBackup);
         if (typeof savedPrefs.autoBackupAt === "number") setAutoBackupAt(savedPrefs.autoBackupAt);
         if (typeof savedPrefs.showMarket === "boolean") setShowMarket(savedPrefs.showMarket);
+        if (typeof savedPrefs.bubbleOpacity === "number") setBubbleOpacity(clampBubbleOpacity(savedPrefs.bubbleOpacity));
         const rawStats = localStorage.getItem("fc-stats");
         if (rawStats) {
           try {
@@ -1621,6 +1656,7 @@ function Home() {
         autoBackup,
         autoBackupAt,
         showMarket,
+        bubbleOpacity,
         notifMsg,
         notifGroup,
         notifCall,
@@ -1629,7 +1665,7 @@ function Home() {
         blocked,
       }),
     );
-  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
+  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, bubbleOpacity, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
 
   const skipBalances = useRef(true);
   useEffect(() => {
@@ -3068,6 +3104,7 @@ function Home() {
         vibrateOn,
         enterSends,
         textScale,
+        bubbleOpacity,
         wall,
         walls,
         voiceId,
@@ -3103,6 +3140,7 @@ function Home() {
     if (typeof saved.vibrateOn === "boolean") setVibrateOn(saved.vibrateOn);
     if (typeof saved.enterSends === "boolean") setEnterSends(saved.enterSends);
     if (saved.textScale === "s" || saved.textScale === "m" || saved.textScale === "l") setTextScale(saved.textScale);
+    if (typeof saved.bubbleOpacity === "number") setBubbleOpacity(clampBubbleOpacity(saved.bubbleOpacity));
     if (typeof saved.wall === "string") setWall(saved.wall);
     if (saved.walls) {
       const next: Record<string, string> = {};
@@ -3158,7 +3196,7 @@ function Home() {
   return (
     <main
       className="mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden bg-bg text-fg"
-      style={{ ["--color-accent" as string]: accent }}
+      style={{ ["--color-accent" as string]: accent, ["--bubble-alpha" as string]: `${Math.round(bubbleOpacity * 100)}%` }}
       dir={meta.dir}
     >
       {screen === "chats" && (
@@ -3610,6 +3648,8 @@ function Home() {
           onBackup={() => setScreen("backup")}
           showMarket={showMarket}
           onToggleMarket={setShowMarket}
+          bubbleOpacity={bubbleOpacity}
+          onBubbleOpacity={(v) => setBubbleOpacity(clampBubbleOpacity(v))}
           name={meName}
           photo={mePhoto}
           onProfile={() => {
@@ -3661,7 +3701,7 @@ function Home() {
               return;
             }
             if (key === "wallpaper") {
-              const walls = ["", "#101820", "#1a1408", "#12161c", "#182016"];
+              const walls = ["", "#101820", "#1a1408", "#12161c", "#182016", ...WALLPAPERS.map((w) => w.src)];
               setWall((v) => walls[(walls.indexOf(v) + 1) % walls.length] ?? "");
               return;
             }
@@ -6167,7 +6207,7 @@ function Thread({
         style={(() => {
           const bg = wall || fallbackWall;
           if (!bg) return undefined;
-          return bg.startsWith("data:")
+          return bg.startsWith("data:") || bg.startsWith("/") || bg.startsWith("http")
             ? { backgroundImage: `url(${bg})`, backgroundSize: "cover", backgroundPosition: "center" }
             : { background: bg };
         })()}
@@ -6234,9 +6274,9 @@ function Thread({
             )}
             <div className={`flex w-full max-w-full items-end gap-1 ${m.mine ? "flex-row-reverse" : ""}`}>
               {m.removed ? (
-                <div className="max-w-[78%] rounded-2xl bg-raised px-3 py-2 text-sm italic text-muted">{m.text}</div>
+                <div className="max-w-[78%] rounded-2xl bubble-theirs px-3 py-2 text-sm italic text-muted">{m.text}</div>
               ) : m.pay ? (
-                <div className={`w-[78%] rounded-2xl border border-accent bg-surface p-3${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
+                <div className={`w-[78%] rounded-2xl border border-accent bubble-surface p-3${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
                   {m.replyTo && <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />}
                   <p className="flex items-center gap-2 whitespace-nowrap text-sm font-medium text-accent">
                     <Zap size={14} /> {t("fulgorSent")}
@@ -6274,7 +6314,7 @@ function Thread({
                   )}
                 </div>
               ) : m.kind === "doc" || m.kind === "location" || m.kind === "livelocation" || m.kind === "contact" || m.kind === "poll" || m.kind === "request" || m.kind === "split" || m.kind === "pot" ? (
-                <div className={`w-[78%] rounded-2xl px-3 py-2 ${m.mine ? "bg-accent text-ink" : "bg-raised text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
+                <div className={`w-[78%] rounded-2xl px-3 py-2 ${m.mine ? "bubble-mine text-ink" : "bubble-theirs text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}>
                   {m.forwarded && <p className="mb-1 text-xs italic opacity-70">{t("forwarded")}</p>}
                   {m.replyTo ? (
                     <ReplyQuoteBlock replyTo={m.replyTo} messages={chat.messages} mine={m.mine} t={t} onJump={jumpToMessage} />
@@ -6526,7 +6566,7 @@ function Thread({
                 </div>
               ) : (
                 <div
-                  className={`max-w-[78%] whitespace-pre-wrap rounded-2xl px-3 py-2 leading-snug ${bubble} ${m.mine ? "bg-accent text-ink" : "bg-raised text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}
+                  className={`max-w-[78%] whitespace-pre-wrap rounded-2xl px-3 py-2 leading-snug ${bubble} ${m.mine ? "bubble-mine text-ink" : "bubble-theirs text-fg"}${actionId === m.id ? (m.mine ? " brightness-95" : " brightness-125") : ""}`}
                 >
                   {m.forwarded && <p className="mb-1 text-xs italic opacity-70">{t("forwarded")}</p>}
                   {m.replyTo ? (
@@ -10417,6 +10457,18 @@ function InfoScreen({
               />
             ))}
           </div>
+          <div className="mt-3 grid grid-cols-4 gap-2">
+            {WALLPAPERS.map((wp) => (
+              <button
+                key={wp.src}
+                className={`h-20 overflow-hidden rounded-xl border border-line ${wall === wp.src ? "ring-2 ring-accent" : ""}`}
+                onClick={() => onWall(wp.src)}
+                aria-label={wp.name}
+              >
+                <img src={wp.src} alt={wp.name} className="h-full w-full object-cover" loading="lazy" />
+              </button>
+            ))}
+          </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             <label className="grid h-11 cursor-pointer place-items-center rounded-full bg-accent text-sm font-semibold text-ink">
               {t("wallPhoto")}
@@ -12022,6 +12074,8 @@ function SettingsScreen({
   onBackup,
   showMarket,
   onToggleMarket,
+  bubbleOpacity,
+  onBubbleOpacity,
   name,
   photo,
   onProfile,
@@ -12038,6 +12092,8 @@ function SettingsScreen({
   onBackup: () => void;
   showMarket: boolean;
   onToggleMarket: (v: boolean) => void;
+  bubbleOpacity: number;
+  onBubbleOpacity: (v: number) => void;
   name: string;
   photo: string;
   onProfile: () => void;
@@ -12181,6 +12237,29 @@ function SettingsScreen({
               {marks[row.label] && <span className="w-4 text-center text-xs text-accent">{marks[row.label]}</span>}
             </button>
           ))}
+          {section.title === "secChat" && (
+            <div className="px-4 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-medium">{t("bubbleOpacity")}</span>
+                <span className="shrink-0 text-sm font-semibold text-accent">{Math.round(bubbleOpacity * 100)}%</span>
+              </div>
+              <p className="mt-0.5 text-sm text-muted">{t("bubbleOpacitySub")}</p>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                step={5}
+                value={Math.round(bubbleOpacity * 100)}
+                onChange={(e) => onBubbleOpacity(Number(e.target.value) / 100)}
+                className="mt-2 w-full accent-accent"
+                aria-label={t("bubbleOpacity")}
+              />
+              <div className="mt-3 flex flex-col items-start gap-2 rounded-2xl bg-surface p-3">
+                <span className="bubble-theirs max-w-[85%] rounded-2xl px-3 py-2 text-sm text-fg">Ciao, come va?</span>
+                <span className="bubble-mine max-w-[85%] self-end rounded-2xl px-3 py-2 text-sm text-ink">Bene, grazie!</span>
+              </div>
+            </div>
+          )}
         </div>
       ))}
     </section>

@@ -1,0 +1,18 @@
+{
+  "bubbleOpacity": {
+    "it": "Trasparenza fumetti",
+    "en": "Bubble transparency",
+    "es": "Transparencia de burbujas",
+    "fr": "Transparence des bulles",
+    "de": "Blasentransparenz",
+    "pt": "Transparência dos balões"
+  },
+  "bubbleOpacitySub": {
+    "it": "Quanto sono pieni i fumetti: al 100% sono opachi, più basso e lo sfondo della chat si vede attraverso.",
+    "en": "How solid chat bubbles are: at 100% they are opaque; lower lets the chat background show through.",
+    "es": "Cómo de sólidas son las burbujas: al 100% son opacas; más bajo deja ver el fondo del chat.",
+    "fr": "Opacité des bulles : à 100 % elles sont opaques, plus bas le fond du chat transparaît.",
+    "de": "Wie deckend die Sprechblasen sind: bei 100 % blickdicht, niedriger scheint der Chat-Hintergrund durch.",
+    "pt": "Quão sólidas são as bolhas: a 100% são opacas; mais baixo deixa o fundo da conversa aparecer."
+  }
+}
