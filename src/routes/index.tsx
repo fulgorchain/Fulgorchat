@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Archive,
   ArrowDownLeft,
@@ -88,9 +88,34 @@ import {
   type LangId,
 } from "@/lib/i18n";
 import { DEFAULT_THEME_ID, THEME_LIST, themeById } from "@/lib/themes";
-import { askFulgor, cloneFulgor, speakFulgor, talkFulgor } from "@/lib/fulgor-agent";
+import { askFulgor, speakFulgor, talkFulgor } from "@/lib/fulgor-agent";
+import { speakLocal } from "@/lib/device-speech";
 import { allowAlerts, prepareAlerts, setHomeBadge, showAlert } from "@/lib/alerts";
 import { generateSeedPhrase, isValidSeedPhrase, normalizeSeedPhrase, pickVerifyPositions, seedPhraseMatches, seedPhraseToString } from "@/lib/seed";
+import { authEnabled, signOut } from "@/lib/auth/client";
+import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import {
+  createGroup as createServerGroup,
+  getMe as getMeFn,
+  getMessages as getServerMessages,
+  listConversations as listServerConversations,
+  markRead as markServerRead,
+  searchUsers as searchServerUsers,
+  sendMessage as sendServerMessage,
+  setProfile as setServerProfile,
+  setTyping as setServerTyping,
+} from "@/lib/chat/server";
+import {
+  compressImage,
+  openIncoming,
+  sealOutgoing,
+  toChat,
+  toMsg,
+  uploadChatImage,
+  useRealtimeSync,
+  type RealProfile,
+  type SyncBatch,
+} from "@/lib/chat/client";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -144,6 +169,10 @@ type CallLog = {
   incoming: boolean;
 };
 // Link demo per le chiamate: solo localStorage, apre la chiamata simulata in app.
+// URL pubblico dell'app: i link di invito ai gruppi e di chiamata puntano
+// qui (con ?join= / ?call=), così chi li apre arriva nell'app vera.
+const APP_URL = "https://fulgorchat.vercel.app";
+
 type CallLink = {
   id: string;
   code: string;
@@ -179,6 +208,11 @@ type Msg = {
   replyTo?: ReplyRef;
   mentions?: string[];
   forwarded?: boolean;
+  // Id del messaggio originale da cui questa copia è stata inoltrata,
+  // salvata o diffusa (broadcast): serve a eliminare la copia quando
+  // l'originale viene eliminato per tutti. È l'id radice: inoltrando una
+  // copia si eredita il suo sourceId, non l'id della copia.
+  sourceId?: string;
   reaction?: string;
   starred?: boolean;
   silent?: boolean;
@@ -657,9 +691,15 @@ const SKINS = [
   { id: "owl", name: "skinOwl" as const, price: 0, src: "/skins/owl.jpg", clip: "/skins/owl.mp4" },
   { id: "lynx", name: "skinLynx" as const, price: 0, src: "/skins/lynx.jpg", clip: "/skins/lynx.mp4" },
   { id: "glow", name: "skinGlow" as const, price: 0, src: "/skins/glow.jpg", clip: "/skins/glow.mp4" },
-  { id: "draco", name: "skinDraco" as const, price: 120, src: "/skins/draco.jpg", clip: "/skins/draco.mp4" },
-  { id: "hare", name: "skinHare" as const, price: 180, src: "/skins/hare.jpg", clip: "/skins/hare.mp4" },
-  { id: "cat", name: "skinCat" as const, price: 260, src: "/skins/cat.jpg", clip: "/skins/cat.mp4" },
+  { id: "draco", name: "skinDraco" as const, price: 0, src: "/skins/draco.jpg", clip: "/skins/draco.mp4" },
+  { id: "hare", name: "skinHare" as const, price: 0, src: "/skins/hare.jpg", clip: "/skins/hare.mp4" },
+  { id: "cat", name: "skinCat" as const, price: 0, src: "/skins/cat.jpg", clip: "/skins/cat.mp4" },
+  { id: "panda", name: "skinPanda" as const, price: 0, src: "/skins/panda.jpg", clip: "/skins/panda.mp4" },
+  { id: "sloth", name: "skinSloth" as const, price: 0, src: "/skins/sloth.jpg", clip: "/skins/sloth.mp4" },
+  { id: "bear", name: "skinBear" as const, price: 0, src: "/skins/bear.jpg", clip: "/skins/bear.mp4" },
+  { id: "fox", name: "skinFox" as const, price: 0, src: "/skins/fox.jpg", clip: "/skins/fox.mp4" },
+  { id: "wolf", name: "skinWolf" as const, price: 0, src: "/skins/wolf.jpg", clip: "/skins/wolf.mp4" },
+  { id: "tiger", name: "skinTiger" as const, price: 0, src: "/skins/tiger.jpg", clip: "/skins/tiger.mp4" },
 ];
 const SKIN_IDS = SKINS.map((item) => item.id);
 
@@ -1347,6 +1387,11 @@ function Home() {
   const [lockedAuthOpen, setLockedAuthOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
   const [forwardText, setForwardText] = useState<string | null>(null);
+  const [forwardSourceId, setForwardSourceId] = useState<string | null>(null);
+  // Deep link aperto all'avvio (?join=<id gruppo> o ?call=<codice>):
+  // risolto nell'effect di caricamento, mostrato come foglio.
+  type DeepLink = { kind: "join"; id: string; found: boolean } | { kind: "call"; code: string; foundAt?: number };
+  const [deepLink, setDeepLink] = useState<DeepLink | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   const [soundIn, setSoundIn] = useState(true);
@@ -1363,7 +1408,14 @@ function Home() {
   });
   const [walls, setWalls] = useState<Record<string, string>>({});
   const [voiceId, setVoiceId] = useState("eve");
-  const [skinId, setSkinId] = useState("owl");
+  const [skinId, setSkinId] = useState(() => {
+    try {
+      const s = localStorage.getItem("fc-skin");
+      return s && SKIN_IDS.includes(s) ? s : "owl";
+    } catch {
+      return "owl";
+    }
+  });
   const [statuses, setStatuses] = useState<StatusItem[]>(SEED_STATUS);
   const [statusView, setStatusView] = useState<string | null>(null);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -1404,7 +1456,196 @@ function Home() {
   const t = (key: CopyKey, vars?: Record<string, string | number>) => translate(lang, key, vars);
   const meta = LANGUAGES.find((l) => l.id === lang)!;
   const theme = themeById(themeId);
-  const active = chats.find((c) => c.id === activeId) ?? null;
+
+  // ── Chat vera (lotto 2) ──────────────────────────────────────────────
+  // Con auth OFF `useCurrentUserState()` restituisce l'utente dev di
+  // fallback: NON è un utente vero, quindi la modalità reale resta spenta
+  // e l'app si comporta esattamente come oggi (demo locale).
+  const { user: authUser, isPending: authPending } = useCurrentUserState();
+  const signedIn = authEnabled && !authPending && !!authUser && !authUser.isDevFallback;
+  // Scelta esplicita dell'utente in Impostazioni (fc-prefs): null = mai
+  // scelta → reale quando si è dentro, demo quando si è fuori.
+  const [demoPref, setDemoPref] = useState<boolean | null>(null);
+  const [realChats, setRealChats] = useState<Chat[]>([]);
+  const [realProfile, setRealProfile] = useState<RealProfile | null>(null);
+  const [realProfileState, setRealProfileState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [typingByConv, setTypingByConv] = useState<Record<string, string>>({});
+  const myUserIdRef = useRef("");
+  const realChatsRef = useRef<Chat[]>([]);
+  const peerIdByConvRef = useRef<Record<string, string>>({});
+  const lastMarkedRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    realChatsRef.current = realChats;
+  }, [realChats]);
+  const realMode = signedIn && realProfileState === "ready" && realProfile?.onboarded === true && demoPref !== true;
+  const viewChats = realMode ? realChats : chats;
+
+  // Profilo reale: caricato una volta dopo l'accesso.
+  useEffect(() => {
+    if (!signedIn) {
+      myUserIdRef.current = "";
+      setRealProfile(null);
+      setRealProfileState("idle");
+      setRealChats([]);
+      return;
+    }
+    let cancelled = false;
+    setRealProfileState("loading");
+    getMeFn()
+      .then((me) => {
+        if (cancelled) return;
+        myUserIdRef.current = me.userId;
+        setRealProfile(
+          me.profile
+            ? { ...me.profile, onboarded: me.onboarded }
+            : { handle: "", displayName: "", avatar: null, onboarded: false },
+        );
+        setRealProfileState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setRealProfileState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn]);
+
+  // Ricarica la lista conversazioni reali (preserva i messaggi già aperti).
+  async function refreshRealConversations() {
+    const me = myUserIdRef.current;
+    if (!me) return;
+    try {
+      const convs = await listServerConversations();
+      const peerIds: Record<string, string> = {};
+      for (const cv of convs) if (cv.peer) peerIds[cv.id] = cv.peer.userId;
+      peerIdByConvRef.current = peerIds;
+      setRealChats((prev) => {
+        const prevById = new Map(prev.map((c) => [c.id, c]));
+        return convs.map((cv) => {
+          const mapped = toChat(cv, me, t("sentPhoto"));
+          const old = prevById.get(cv.id);
+          return old ? { ...mapped, messages: old.messages } : mapped;
+        });
+      });
+    } catch {
+      /* resta la lista precedente */
+    }
+  }
+
+  useEffect(() => {
+    if (realMode) void refreshRealConversations();
+  }, [realMode]);
+
+  async function markRealRead(conversationId: string, upToMessageId: string) {
+    if (lastMarkedRef.current[conversationId] === upToMessageId) return;
+    lastMarkedRef.current[conversationId] = upToMessageId;
+    try {
+      await markServerRead({ data: { conversationId, upToMessageId } });
+    } catch {
+      /* riprova al prossimo giro */
+    }
+    setRealChats((prev) => prev.map((c) => (c.id === conversationId ? { ...c, unread: 0 } : c)));
+  }
+
+  // Fusione di un batch di sync nello stato locale (solo lettura di ref:
+  // niente side-effect dentro gli updater, sicuri anche con StrictMode).
+  function applySyncBatch(batch: SyncBatch) {
+    const me = myUserIdRef.current;
+    if (!me) return;
+    if (batch.presence.length > 0) {
+      setRealChats((prev) =>
+        prev.map((c) => {
+          const pid = peerIdByConvRef.current[c.id];
+          const p = pid ? batch.presence.find((x) => x.userId === pid) : undefined;
+          return p ? { ...c, online: p.online } : c;
+        }),
+      );
+    }
+    const typing: Record<string, string> = {};
+    for (const tp of batch.typing) typing[tp.conversationId] = tp.displayName ?? tp.handle ?? "";
+    setTypingByConv(typing);
+    if (batch.messages.length === 0 && batch.receipts.length === 0) return;
+    const current = realChatsRef.current;
+    const byId = new Map(current.map((c) => [c.id, c]));
+    let next = current;
+    let unknown = false;
+    if (batch.receipts.length > 0) {
+      next = next.map((c) => {
+        if (!batch.receipts.some((r) => r.conversationId === c.id)) return c;
+        return {
+          ...c,
+          messages: c.messages.map((m) => {
+            const r = batch.receipts.find((x) => x.messageId === m.id);
+            return r && m.mine ? { ...m, receipt: r.status } : m;
+          }),
+        };
+      });
+    }
+    const toMark: { conversationId: string; messageId: string }[] = [];
+    for (const sm of batch.messages) {
+      const conv = byId.get(sm.conversationId);
+      if (!conv) {
+        unknown = true;
+        continue;
+      }
+      if (conv.messages.some((m) => m.id === sm.id)) continue;
+      const mapped = toMsg(sm, me);
+      const open = activeIdRef.current === sm.conversationId;
+      next = next.map((c) =>
+        c.id === sm.conversationId
+          ? {
+              ...c,
+              messages: [...c.messages, mapped],
+              previewRaw:
+                sm.kind === "image"
+                  ? t("sentPhoto")
+                  : sm.senderId === me
+                    ? openIncoming(sm.body)
+                    : `${sm.senderName ?? sm.senderHandle ?? ""}: ${openIncoming(sm.body)}`.trim(),
+              timeRaw: new Date(sm.createdAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              unread: open || sm.senderId === me ? c.unread : c.unread + 1,
+            }
+          : c,
+      );
+      if (open && sm.senderId !== me) toMark.push({ conversationId: sm.conversationId, messageId: sm.id });
+    }
+    if (next !== current) setRealChats(next);
+    for (const m of toMark) void markRealRead(m.conversationId, m.messageId);
+    if (unknown) void refreshRealConversations();
+  }
+
+  useRealtimeSync({ enabled: realMode, onBatch: applySyncBatch });
+
+  // "Sta scrivendo" lato nostro: invia lo stato mentre si digita in una
+  // chat reale, lo toglie dopo 3 s di inattività o all'invio.
+  const typingTimerRef = useRef<number | null>(null);
+  const typingSentRef = useRef(false);
+  useEffect(() => {
+    if (!realMode || !activeId || activeId.startsWith("pending:")) return;
+    const conversationId = activeId;
+    if (!draft.trim()) {
+      if (typingSentRef.current) {
+        typingSentRef.current = false;
+        void setServerTyping({ data: { conversationId, typing: false } }).catch(() => undefined);
+      }
+      return;
+    }
+    if (!typingSentRef.current) {
+      typingSentRef.current = true;
+      void setServerTyping({ data: { conversationId, typing: true } }).catch(() => undefined);
+    }
+    if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = window.setTimeout(() => {
+      typingSentRef.current = false;
+      void setServerTyping({ data: { conversationId, typing: false } }).catch(() => undefined);
+    }, 3000);
+    return () => {
+      if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
+    };
+  }, [draft, activeId, realMode]);
+
+  const active = viewChats.find((c) => c.id === activeId) ?? null;
   activeIdRef.current = activeId;
 
   useEffect(() => {
@@ -1437,8 +1678,6 @@ function Home() {
     }
     const savedVoice = localStorage.getItem("fc-voice");
     if (savedVoice && /^[a-z0-9]{2,32}$/.test(savedVoice)) setVoiceId(savedVoice);
-    const savedSkin = localStorage.getItem("fc-skin");
-    if (savedSkin && SKIN_IDS.includes(savedSkin)) setSkinId(savedSkin);
     const savedOwned = localStorage.getItem("fc-owned");
     if (savedOwned) {
       const ids = savedOwned.split(",").filter((id) => SKIN_IDS.includes(id));
@@ -1548,6 +1787,7 @@ function Home() {
         if (typeof savedPrefs.autoBackup === "boolean") setAutoBackup(savedPrefs.autoBackup);
         if (typeof savedPrefs.autoBackupAt === "number") setAutoBackupAt(savedPrefs.autoBackupAt);
         if (typeof savedPrefs.showMarket === "boolean") setShowMarket(savedPrefs.showMarket);
+        if (typeof savedPrefs.demoMode === "boolean") setDemoPref(savedPrefs.demoMode);
         if (typeof savedPrefs.bubbleOpacity === "number") setBubbleOpacity(clampBubbleOpacity(savedPrefs.bubbleOpacity));
         if (typeof savedPrefs.themeId === "string" && THEME_LIST.some((item) => item.id === savedPrefs.themeId)) setThemeId(savedPrefs.themeId);
         const rawStats = localStorage.getItem("fc-stats");
@@ -1575,6 +1815,52 @@ function Home() {
     }
     void ensureDeviceKey();
     void prepareAlerts();
+    // Deep link (?join=<id gruppo> o ?call=<codice>): risolto subito con i
+    // dati appena caricati, così il foglio sa già se il gruppo / il codice
+    // esiste su questo dispositivo. La query viene poi tolta dall'URL.
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const joinId = params.get("join");
+      const callCode = params.get("call");
+      if (joinId || callCode) {
+        let effChats: Chat[] = SEED;
+        try {
+          const raw = localStorage.getItem("fc-chats");
+          if (raw) {
+            const saved = JSON.parse(raw) as Chat[];
+            if (Array.isArray(saved) && saved.length > 0 && saved.every((c) => c && typeof c.id === "string" && Array.isArray(c.messages))) {
+              effChats = ensureSavedChat(saved);
+            }
+          }
+        } catch {
+          /* keep SEED */
+        }
+        if (joinId) {
+          const target = effChats.find((c) => c.id === joinId);
+          if (target && !target.group) {
+            // Invito a una chat 1:1: aprila direttamente.
+            openChat(joinId);
+          } else {
+            setDeepLink({ kind: "join", id: joinId, found: !!target });
+          }
+        } else if (callCode) {
+          let foundAt: number | undefined;
+          try {
+            const rawLinks = localStorage.getItem("fc-call-links");
+            if (rawLinks) {
+              const links = JSON.parse(rawLinks) as CallLink[];
+              if (Array.isArray(links)) foundAt = links.find((l) => l && l.code === callCode)?.at;
+            }
+          } catch {
+            /* ignore */
+          }
+          setDeepLink({ kind: "call", code: callCode, foundAt });
+        }
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   // Messaggi effimeri: ogni 30 secondi elimina i messaggi scaduti.
@@ -1667,6 +1953,7 @@ function Home() {
         autoBackup,
         autoBackupAt,
         showMarket,
+        demoMode: demoPref,
         bubbleOpacity,
         themeId,
         notifMsg,
@@ -1677,7 +1964,7 @@ function Home() {
         blocked,
       }),
     );
-  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, bubbleOpacity, themeId, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
+  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, demoPref, bubbleOpacity, themeId, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
 
   const skipBalances = useRef(true);
   useEffect(() => {
@@ -1942,14 +2229,14 @@ function Home() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return chats.filter((c) => {
+    return viewChats.filter((c) => {
       if (blocked.includes(c.id)) return false;
       const name = (c.nameKey ? t(c.nameKey) : c.name ?? "").toLowerCase();
       // L'anteprima di una chat bloccata non deve trapelare nemmeno nella ricerca.
       const preview = lockedChatIds.includes(c.id) ? "" : (c.previewRaw ?? (c.previewKey ? t(c.previewKey) : "")).toLowerCase();
       return !q || name.includes(q) || preview.includes(q);
     });
-  }, [chats, query, lang, blocked, lockedChatIds]);
+  }, [viewChats, query, lang, blocked, lockedChatIds]);
 
   function patchMessage(messageId: string, update: (message: Msg) => Msg) {
     if (!active) return;
@@ -2076,7 +2363,7 @@ function Home() {
     const text = forwardText?.trim();
     if (!text) return;
     const target = chats.find((c) => c.id === chatId);
-    const msg: Msg = { id: `fw-${Date.now()}`, mine: true, text, forwarded: true, receipt: "sent", fresh: true, sentAt: Date.now(), expiresAt: target ? expiryFor(target) : undefined };
+    const msg: Msg = { id: `fw-${Date.now()}`, mine: true, text, forwarded: true, sourceId: forwardSourceId ?? undefined, receipt: "sent", fresh: true, sentAt: Date.now(), expiresAt: target ? expiryFor(target) : undefined };
     bumpStats(true);
     setChats((prev) =>
       prev.map((c) =>
@@ -2086,6 +2373,7 @@ function Home() {
       ),
     );
     setForwardText(null);
+    setForwardSourceId(null);
     setToast(t("forwarded"));
     feedback("out");
   }
@@ -2111,10 +2399,12 @@ function Home() {
   // "Salva nei messaggi salvati": stessa logica di forwardTo, ma con
   // destinazione fissa la chat con se stessi; l'originale resta dove è.
   // Se la chat fosse stata eliminata in questa sessione, viene ricreata.
-  function saveToSaved(rawText: string) {
+  // La copia porta il sourceId dell'originale: se l'originale viene
+  // eliminato per tutti, la copia viene eliminata con lui.
+  function saveToSaved(rawText: string, sourceId?: string) {
     const text = rawText.trim();
     if (!text) return;
-    const msg: Msg = { id: `sv-${Date.now()}`, mine: true, text, forwarded: true, receipt: "sent", fresh: true, sentAt: Date.now() };
+    const msg: Msg = { id: `sv-${Date.now()}`, mine: true, text, forwarded: true, sourceId, receipt: "sent", fresh: true, sentAt: Date.now() };
     bumpStats(true);
     setChats((prev) => {
       const next = prev.some((c) => c.id === SAVED_CHAT_ID) ? prev : [...prev, makeSavedChat()];
@@ -2128,6 +2418,20 @@ function Home() {
     feedback("out");
   }
 
+  async function loadRealThread(conversationId: string) {
+    const me = myUserIdRef.current;
+    if (!me) return;
+    try {
+      const res = await getServerMessages({ data: { conversationId } });
+      const msgs = res.messages.map((m) => toMsg(m, me));
+      setRealChats((prev) => prev.map((c) => (c.id === conversationId ? { ...c, messages: msgs } : c)));
+      const lastOther = [...msgs].reverse().find((m) => !m.mine);
+      if (lastOther) await markRealRead(conversationId, lastOther.id);
+    } catch {
+      setToast(t("realLoadError"));
+    }
+  }
+
   function openChat(id: string) {
     if (blocked.includes(id)) {
       setToast(t("prefBlocked"));
@@ -2139,10 +2443,17 @@ function Home() {
     }
     setActiveId(id);
     setScreen("thread");
-    setChats((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
     setDraft("");
     setEmojiOpen(false);
     setAttachOpen(false);
+    if (realMode) {
+      // Chat in sospeso (DM non ancora creato sul server): niente da caricare.
+      if (id.startsWith("pending:")) return;
+      setRealChats((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
+      void loadRealThread(id);
+      return;
+    }
+    setChats((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
   }
 
   function beep(freq: number) {
@@ -2235,7 +2546,7 @@ function Home() {
     return m.text ?? (m.key ? t(m.key) : "");
   }
 
-  async function speakText(text: string, voice = voiceId) {
+  async function speakText(text: string) {
     const script = text.replace(/\s+/g, " ").trim().slice(0, 900);
     if (!script) return;
     const gen = speakGen.current + 1;
@@ -2243,33 +2554,43 @@ function Home() {
     voiceRef.current?.pause();
     voiceRef.current = null;
     setSpeaking(true);
+    // Prima la voce Gemini (Sulafat, lato server). Se non è disponibile —
+    // chiave assente, quota gratuita finita, errore — parla la voce del
+    // telefono, così il bot parla comunque.
+    let heard = false;
     try {
-      const res = await speakFulgor({ data: { text: script, lang, voice } });
+      const res = await speakFulgor({ data: { text: script, lang, voice: voiceId } });
       if (gen !== speakGen.current) return;
-      if (!res.ok || !res.audio) {
+      if (res.ok && res.audio) {
+        const bin = atob(res.audio);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const player = playWithPulse(bytes, (level) => {
+          if (gen === speakGen.current) setPulse(level);
+        });
+        speechStop.current = player.stop;
+        const played = await player.done;
+        speechStop.current = null;
+        if (gen !== speakGen.current) return;
+        setPulse(0);
         setSpeaking(false);
-        setToast(t("voiceDown"));
-        return;
+        if (played === "stopped") return;
+        heard = played === "ok";
       }
-      const bin = atob(res.audio);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const player = playWithPulse(bytes, (level) => {
-        if (gen === speakGen.current) setPulse(level);
-      });
-      speechStop.current = player.stop;
-      const played = await player.done;
-      speechStop.current = null;
-      if (gen !== speakGen.current) return;
-      setPulse(0);
-      setSpeaking(false);
-      if (played === "stopped") return;
     } catch {
-      if (gen === speakGen.current) {
-        setSpeaking(false);
-        setToast(t("voiceDown"));
-      }
+      /* cade nel fallback qui sotto */
     }
+    if (heard || gen !== speakGen.current) return;
+    const local = speakLocal(script, lang, (level) => {
+      if (gen === speakGen.current) setPulse(level);
+    });
+    speechStop.current = () => local.stop();
+    const done = await local.done;
+    speechStop.current = null;
+    if (gen !== speakGen.current) return;
+    setPulse(0);
+    setSpeaking(false);
+    if (done === "error") setToast(t("voiceDown"));
   }
 
   function readThread() {
@@ -2319,7 +2640,9 @@ function Home() {
         if (broadcastTo?.has(c.id) && !c.group && !c.agent) {
           return {
             ...c,
-            messages: [...c.messages, { ...msg, id: `${msg.id}-${c.id}` }],
+            // Copia broadcast: porta il sourceId dell'originale, così viene
+            // eliminata con lui se l'originale viene eliminato per tutti.
+            messages: [...c.messages, { ...msg, id: `${msg.id}-${c.id}`, sourceId: msg.id }],
             previewKey: preview ? undefined : previewKey,
             previewRaw: preview ?? previewRaw,
             timeRaw: t("today"),
@@ -2337,13 +2660,35 @@ function Home() {
     if (!active) return;
     const chatId = active.id;
     const note = active.group ? t("deletedForAll") : t("deletedFor", { name: nameOf(active, t) });
+    // La bozza di risposta all'originale non deve più mostrarne il testo.
+    if (replyTo?.id === messageId) setReplyTo(null);
     setChats((prev) =>
       prev.map((c) => {
-        if (c.id !== chatId) return c;
+        // Chat dell'originale: sostituisci il messaggio con il segnaposto.
+        if (c.id === chatId) {
+          const messages = c.messages.map((m) =>
+            m.id === messageId ? { id: m.id, mine: true, text: note, removed: true } : m,
+          );
+          return { ...c, messages, previewKey: undefined, previewRaw: note, timeKey: undefined, timeRaw: t("today") };
+        }
+        // Copie dell'originale (inoltrate, salvate, diffuse via broadcast):
+        // portano sourceId e vanno eliminate con lui, altrimenti il testo
+        // resterebbe leggibile in un'altra chat.
+        if (!c.messages.some((m) => m.sourceId === messageId)) return c;
         const messages = c.messages.map((m) =>
-          m.id === messageId ? { id: m.id, mine: true, text: note, removed: true } : m,
+          m.sourceId === messageId ? { id: m.id, mine: m.mine, text: note, removed: true } : m,
         );
-        return { ...c, messages, previewKey: undefined, previewRaw: note, timeKey: undefined, timeRaw: t("today") };
+        // Se la copia eliminata era l'ultimo messaggio della chat, anche
+        // l'anteprima in lista diventa il segnaposto.
+        const wasLast = c.messages[c.messages.length - 1]?.sourceId === messageId;
+        return {
+          ...c,
+          messages,
+          previewKey: wasLast ? undefined : c.previewKey,
+          previewRaw: wasLast ? note : c.previewRaw,
+          timeKey: wasLast ? undefined : c.timeKey,
+          timeRaw: wasLast ? t("today") : c.timeRaw,
+        };
       }),
     );
     setToast(note);
@@ -2472,6 +2817,7 @@ function Home() {
     try {
       const res = await askFulgor({ data: { lang, messages: history } });
       if (res.ok && res.text.trim()) reply = res.text.trim();
+      else if (res.reason === "quota") reply = t("agentQuota");
     } catch {
       reply = t("agentDown");
     }
@@ -2494,6 +2840,185 @@ function Home() {
     feedback("in");
     if ((activeIdRef.current !== chatId || document.hidden) && !isMutedFlag(flags[chatId])) ping("Fulgor", lockedChatIds.includes(chatId) ? t("lockedChatPreview") : reply, "fulgor", "msg");
     setThinking(false);
+  }
+
+  // ── Invio reale (lotto 2) ─────────────────────────────────────────────
+  // Invio ottimistico + conferma server; la citazione usa l'id server del
+  // messaggio originale (ReplyRef.id). Per un DM in sospeso (id
+  // "pending:<handle>") il primo invio crea la conversazione via peerHandle.
+  async function realSend() {
+    const text = draft.trim();
+    if (!text || !active) return;
+    // Unico punto di passaggio per i testi in uscita (lotto 2b: E2EE).
+    const sealed = sealOutgoing(text);
+    const chatId = active.id;
+    const isPendingDm = chatId.startsWith("pending:");
+    const peerHandle = isPendingDm ? chatId.slice("pending:".length) : undefined;
+    const replyToId = replyTo?.id && !replyTo.id.startsWith("tmp-") ? replyTo.id : undefined;
+    const optimistic: Msg = {
+      id: `tmp-${Date.now()}`,
+      mine: true,
+      text: sealed,
+      receipt: "sent",
+      fresh: true,
+      sentAt: Date.now(),
+      replyTo: replyTo ?? undefined,
+    };
+    setRealChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: [...c.messages, optimistic], previewRaw: sealed, timeRaw: t("today") }
+          : c,
+      ),
+    );
+    setDraft("");
+    setSpoilerOn(false);
+    setReplyTo(null);
+    setEmojiOpen(false);
+    setAttachOpen(false);
+    typingSentRef.current = false;
+    if (!isPendingDm) {
+      void setServerTyping({ data: { conversationId: chatId, typing: false } }).catch(() => undefined);
+    }
+    try {
+      const res = await sendServerMessage({
+        data: isPendingDm
+          ? { peerHandle, body: sealed, replyTo: replyToId }
+          : { conversationId: chatId, body: sealed, replyTo: replyToId },
+      });
+      const mine = toMsg(res.message, myUserIdRef.current);
+      setRealChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          // Il poll di sync può aver già consegnato questo messaggio con
+          // l'id server mentre l'ottimistico era ancora in lista: si
+          // elimina la copia arrivata via sync e si conferma l'ottimistico.
+          return {
+            ...c,
+            id: res.conversationId,
+            messages: c.messages
+              .filter((m) => m.id !== mine.id)
+              .map((m) => (m.id === optimistic.id ? mine : m)),
+          };
+        }),
+      );
+      if (isPendingDm) setActiveId(res.conversationId);
+    } catch {
+      setRealChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== optimistic.id) } : c,
+        ),
+      );
+      setToast(t("realSendError"));
+    }
+  }
+
+  async function handleSend(silent = false) {
+    if (realMode) {
+      await realSend();
+      return;
+    }
+    await sendMessage(silent);
+  }
+
+  // Immagine reale: la URL locale (data: o blob:) viene compressa e caricata
+  // su Vercel Blob, poi inviata come messaggio kind=image.
+  async function handleRealMedia(url: string) {
+    if (!active) return;
+    const chatId = active.id;
+    const isPendingDm = chatId.startsWith("pending:");
+    if (isPendingDm) {
+      setToast(t("realSendError"));
+      return;
+    }
+    const optimistic: Msg = {
+      id: `tmp-img-${Date.now()}`,
+      mine: true,
+      kind: "photo",
+      mediaUrl: url,
+      receipt: "sent",
+      fresh: true,
+      sentAt: Date.now(),
+    };
+    setRealChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: [...c.messages, optimistic], previewRaw: t("sentPhoto"), timeRaw: t("today") }
+          : c,
+      ),
+    );
+    setAttachOpen(false);
+    try {
+      const blob = await (await fetch(url)).blob();
+      const dataUrl = await compressImage(blob);
+      const mediaUrl = await uploadChatImage(dataUrl);
+      const res = await sendServerMessage({ data: { conversationId: chatId, body: "", kind: "image", mediaUrl } });
+      const mine = toMsg(res.message, myUserIdRef.current);
+      setRealChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId ? { ...c, messages: c.messages.map((m) => (m.id === optimistic.id ? mine : m)) } : c,
+        ),
+      );
+    } catch {
+      setRealChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== optimistic.id) } : c,
+        ),
+      );
+      setToast(t("realSendError"));
+    }
+  }
+
+  // Apre (o crea in locale) il DM in sospeso verso un handle: la
+  // conversazione vera nasce al primo messaggio inviato.
+  function openPendingDm(user: { handle: string; displayName: string | null }) {
+    const id = `pending:${user.handle}`;
+    const name = user.displayName ?? user.handle;
+    const initials = name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p.charAt(0).toUpperCase())
+      .join("");
+    setRealChats((prev) =>
+      prev.some((c) => c.id === id)
+        ? prev
+        : [...prev, { id, name, initials: initials || "?", av: "", handle: user.handle, unread: 0, messages: [] }],
+    );
+    setNewChatOpen(false);
+    setActiveId(id);
+    setScreen("thread");
+    setDraft("");
+    setEmojiOpen(false);
+    setAttachOpen(false);
+  }
+
+  async function createRealGroup(name: string, memberIds: string[]) {
+    const handles = memberIds
+      .map((id) => realChats.find((c) => c.id === id)?.handle)
+      .filter((h): h is string => Boolean(h));
+    try {
+      const res = await createServerGroup({ data: { name, memberHandles: handles } });
+      await refreshRealConversations();
+      setTab("chats");
+      setScreen("chats");
+      openChat(res.conversationId);
+    } catch {
+      setToast(t("realSendError"));
+    }
+  }
+
+  async function createRealGroupByHandles(name: string, memberHandles: string[]) {
+    try {
+      const res = await createServerGroup({ data: { name, memberHandles } });
+      await refreshRealConversations();
+      setNewChatOpen(false);
+      setTab("chats");
+      setScreen("chats");
+      openChat(res.conversationId);
+    } catch {
+      setToast(t("realSendError"));
+    }
   }
 
   function pushAgentTurn(chatId: string, user: string, reply: string) {
@@ -3075,7 +3600,7 @@ function Home() {
     const chars = "abcdefghjkmnpqrstuvwxyz23456789";
     let code = "";
     for (let i = 0; i < 8; i++) code += chars[Math.floor(Math.random() * chars.length)];
-    const link: CallLink = { id: `call-link-${Date.now()}`, code, url: `https://fulgor.chat/call/${code}`, at: Date.now() };
+    const link: CallLink = { id: `call-link-${Date.now()}`, code, url: `${APP_URL}/?call=${code}`, at: Date.now() };
     setCallLinks((prev) => [link, ...prev].slice(0, 20));
     setToast(t("callLinkCreated"));
   }
@@ -3207,6 +3732,33 @@ function Home() {
 
   const showTabs = screen === "chats" || screen === "calls" || screen === "contacts" || screen === "wallet" || screen === "settings" || screen === "group" || screen === "broadcast" || screen === "community";
 
+  // Prima esecuzione dopo l'accesso: scelta di handle + nome visualizzato.
+  // Finché il profilo non è pronto si resta sulla demo (niente flash).
+  if (signedIn && realProfileState === "ready" && realProfile?.onboarded === false) {
+    return (
+      <OnboardingScreen
+        t={t}
+        initialName={authUser?.displayName ?? ""}
+        onSave={async (handle, displayName) => {
+          const saved = await setServerProfile({ data: { handle, displayName } });
+          setRealProfile({
+            handle: saved.handle,
+            displayName: saved.displayName,
+            avatar: saved.avatar ?? null,
+            onboarded: true,
+          });
+          setTab("chats");
+          setScreen("chats");
+        }}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
+
+  // Gruppo del deep link ?join=, risolto con le chat correnti (può essere
+  // assente se il gruppo non esiste su questo dispositivo).
+  const joinTarget = deepLink?.kind === "join" ? chats.find((c) => c.id === deepLink.id) : undefined;
+
   return (
     <main
       className="mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden bg-bg text-fg"
@@ -3231,8 +3783,17 @@ function Home() {
           t={t}
           query={query}
           setQuery={setQuery}
-          chats={filtered}
+          chats={
+            realMode
+              ? filtered.map((c) =>
+                  typingByConv[c.id]
+                    ? { ...c, previewRaw: `${typingByConv[c.id]} ${t("realTyping")}`, previewKey: undefined }
+                    : c,
+                )
+              : filtered
+          }
           onOpen={openChat}
+          onNewChat={realMode ? () => setNewChatOpen(true) : undefined}
           onSettings={() => setScreen("settings")}
           onStore={() => {
             setStoreBack("chats");
@@ -3301,8 +3862,8 @@ function Home() {
             setReplyTo(null);
             setScreen("chats");
           }}
-          onSend={sendMessage}
-          onSendSilent={() => void sendMessage(true)}
+          onSend={() => void handleSend()}
+          onSendSilent={() => void handleSend(true)}
           onSchedule={scheduleMessage}
           scheduled={scheduled.filter((s) => s.chatId === active.id)}
           onCancelScheduled={cancelScheduled}
@@ -3329,6 +3890,10 @@ function Home() {
             });
           }}
           onMedia={(kind, url, duration, extra) => {
+            if (realMode && kind === "photo") {
+              void handleRealMedia(url);
+              return;
+            }
             const previewKey =
               extra?.viewOnce && kind === "photo"
                 ? "viewOncePhoto"
@@ -3364,6 +3929,11 @@ function Home() {
           onStopLive={(messageId) => patchMessage(messageId, (m) => ({ ...m, liveEnded: true }))}
           onViewOnce={(messageId) => patchMessage(messageId, (m) => ({ ...m, viewedOnce: true }))}
           thinking={thinking && active.agent === true}
+          typingText={
+            realMode && active && typingByConv[active.id]
+              ? `${typingByConv[active.id]} ${t("realTyping")}`
+              : undefined
+          }
           speaking={speaking}
           onReadThread={readThread}
           onReadLine={(text) => void speakText(text)}
@@ -3393,10 +3963,13 @@ function Home() {
           onSendGift={sendGift}
           onOpenGift={openGift}
           meName={meName}
-          allContacts={chats.filter((c) => !c.group && !c.agent && !c.saved)}
+          allContacts={viewChats.filter((c) => !c.group && !c.agent && !c.saved)}
           replyTo={replyTo}
           onReply={setReplyTo}
-          onForward={setForwardText}
+          onForward={(text, sourceId) => {
+            setForwardText(text);
+            setForwardSourceId(sourceId ?? null);
+          }}
           onSaveToSaved={saveToSaved}
           onReact={(id, emoji) => patchMessage(id, (m) => ({ ...m, reaction: emoji || undefined }))}
           onChannelReact={toggleChannelReaction}
@@ -3468,6 +4041,7 @@ function Home() {
           chats={filtered.filter((c) => !c.group && !c.agent)}
           seePresence={lastSeen !== "nobody"}
           onOpen={openChat}
+          onNewChat={realMode ? () => setNewChatOpen(true) : undefined}
         />
       )}
       {screen === "wallet" && (
@@ -3680,6 +4254,15 @@ function Home() {
           onBackup={() => setScreen("backup")}
           showMarket={showMarket}
           onToggleMarket={setShowMarket}
+          authEnabled={authEnabled}
+          signedIn={signedIn}
+          accountLabel={realProfile?.handle ? `@${realProfile.handle}` : (authUser?.primaryEmail ?? null)}
+          demoMode={demoPref === true}
+          onToggleDemoMode={() => setDemoPref((v) => (v === true ? false : true))}
+          onSignIn={() => {
+            window.location.href = "/login";
+          }}
+          onSignOut={() => void signOut()}
           bubbleOpacity={bubbleOpacity}
           onBubbleOpacity={(v) => setBubbleOpacity(clampBubbleOpacity(v))}
           name={meName}
@@ -3843,12 +4426,12 @@ function Home() {
       {screen === "group" && (
         <GroupScreen
           t={t}
-          people={chats.filter((c) => !c.group && !c.agent)}
+          people={(realMode ? realChats : chats).filter((c) => !c.group && !c.agent)}
           onBack={() => {
             setTab("chats");
             setScreen("chats");
           }}
-          onCreate={createGroup}
+          onCreate={realMode ? createRealGroup : createGroup}
         />
       )}
       {screen === "broadcast" && (
@@ -3880,18 +4463,7 @@ function Home() {
         />
       )}
       {screen === "agent" && (
-        <AgentScreen
-          t={t}
-          voiceId={voiceId}
-          lang={lang}
-          onBack={() => setScreen("settings")}
-          onPick={(id) => {
-            setVoiceId(id);
-            setToast(t("voiceSaved"));
-          }}
-          onPreview={(id) => void speakText(t("voiceSample"), id)}
-          onFail={(message) => setToast(message)}
-        />
+        <AgentScreen t={t} onBack={() => setScreen("settings")} onPreview={() => void speakText(t("voiceSample"))} />
       )}
       {screen === "store" && (
         <StoreScreen
@@ -4081,10 +4653,10 @@ function Home() {
       )}
 
       {forwardText && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setForwardText(null)}>
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => { setForwardText(null); setForwardSourceId(null); }}>
           <div className="flex max-h-[70%] w-full max-w-[430px] flex-col rounded-t-3xl bg-bg pb-[max(1rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
             <header className="flex items-center gap-2 px-2 py-2">
-              <button className="grid h-11 w-11 place-items-center" onClick={() => setForwardText(null)} aria-label={t("voiceClose")}>
+              <button className="grid h-11 w-11 place-items-center" onClick={() => { setForwardText(null); setForwardSourceId(null); }} aria-label={t("voiceClose")}>
                 <X />
               </button>
               <h2 className="text-base font-semibold">{t("pickForward")}</h2>
@@ -4106,12 +4678,341 @@ function Home() {
           </div>
         </div>
       )}
+      {deepLink?.kind === "join" && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setDeepLink(null)}>
+          <div className="w-full max-w-[430px] rounded-t-3xl bg-bg p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">{t("deepJoinTitle")}</h2>
+              <button className="grid h-9 w-9 place-items-center text-muted" onClick={() => setDeepLink(null)} aria-label={t("voiceClose")}>
+                <X size={18} />
+              </button>
+            </div>
+            {joinTarget?.group ? (
+              <>
+                <div className="mt-3 flex items-center gap-3">
+                  <Avatar initials={joinTarget.initials} av={joinTarget.av} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{nameOf(joinTarget, t)}</span>
+                    <span className="block text-sm text-muted">{t("members", { n: joinTarget.members ?? 0 })}</span>
+                  </span>
+                </div>
+                {joinTarget.description ? <p className="mt-2 text-sm text-muted">{joinTarget.description}</p> : null}
+                <button
+                  type="button"
+                  className="mt-4 h-11 w-full rounded-full bg-accent text-sm font-semibold text-ink"
+                  onClick={() => {
+                    openChat(joinTarget.id);
+                    setDeepLink(null);
+                  }}
+                >
+                  {t("deepJoinCta")}
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="mt-3 text-sm text-muted">{t("deepJoinMissing")}</p>
+                <p className="mt-1 text-sm text-muted">{t("deepJoinMissingSub")}</p>
+                <button type="button" className="mt-4 h-11 w-full rounded-full bg-raised text-sm font-semibold" onClick={() => setDeepLink(null)}>
+                  {t("cancel")}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {deepLink?.kind === "call" && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setDeepLink(null)}>
+          <div className="w-full max-w-[430px] rounded-t-3xl bg-bg p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">{t("callLinkTitle")}</h2>
+              <button className="grid h-9 w-9 place-items-center text-muted" onClick={() => setDeepLink(null)} aria-label={t("voiceClose")}>
+                <X size={18} />
+              </button>
+            </div>
+            <p className="mt-3 truncate font-mono text-sm text-accent">{`${APP_URL}/?call=${deepLink.code}`}</p>
+            <p className="mt-1 text-sm text-muted">
+              {deepLink.foundAt
+                ? `${t("callLinkCreatedBy")} · ${new Date(deepLink.foundAt).toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${new Date(deepLink.foundAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                : t("deepCallUnknown")}
+            </p>
+            <p className="mt-1 text-xs text-muted">{t("callLinkDemo")}</p>
+            <button
+              type="button"
+              className="mt-4 h-11 w-full rounded-full bg-accent text-sm font-semibold text-ink"
+              onClick={() => {
+                joinCallLink();
+                setDeepLink(null);
+              }}
+            >
+              {t("callLinkJoin")}
+            </button>
+          </div>
+        </div>
+      )}
+      {newChatOpen && (
+        <NewChatSheet
+          t={t}
+          onClose={() => setNewChatOpen(false)}
+          onOpenDm={(user) => openPendingDm(user)}
+          onCreateGroup={(name, handles) => void createRealGroupByHandles(name, handles)}
+        />
+      )}
       {toast && (
         <div className="pointer-events-none fixed inset-x-0 top-3 z-50 flex justify-center px-6">
           <p className="max-w-[390px] rounded-full bg-raised px-4 py-2 text-center text-sm text-fg shadow-lg">{toast}</p>
         </div>
       )}
     </main>
+  );
+}
+
+// ── Chat vera: onboarding handle + Nuova chat ─────────────────────────────
+
+const HANDLE_RE = /^[a-z0-9_.]{3,20}$/;
+
+function OnboardingScreen({
+  t,
+  initialName,
+  onSave,
+  onSignOut,
+}: {
+  t: (k: CopyKey) => string;
+  initialName: string;
+  onSave: (handle: string, displayName: string) => Promise<void>;
+  onSignOut: () => void;
+}) {
+  const [handle, setHandle] = useState("");
+  const [displayName, setDisplayName] = useState(initialName);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inputCls =
+    "h-12 w-full rounded-2xl border border-line bg-raised px-4 text-fg placeholder:text-faint outline-none focus:border-accent";
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const h = handle.trim().toLowerCase();
+    if (!HANDLE_RE.test(h)) {
+      setError(t("realHandleInvalid"));
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await onSave(h, displayName.trim() || h);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      setError(msg.includes("già in uso") ? t("realHandleTaken") : t("realProfileError"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden bg-bg text-fg">
+      <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 px-6 py-8">
+        <div className="text-center">
+          <div className="mx-auto mb-3 grid h-16 w-16 place-items-center rounded-full bg-accent text-3xl font-bold text-ink">F</div>
+          <h1 className="text-xl font-bold">{t("realOnboardingTitle")}</h1>
+          <p className="mt-2 text-sm leading-relaxed text-muted">{t("realOnboardingSub")}</p>
+        </div>
+        <form onSubmit={submit} className="space-y-3">
+          <div>
+            <label className="mb-1 block text-sm text-muted">{t("realHandleLabel")}</label>
+            <input
+              className={inputCls}
+              value={handle}
+              onChange={(e) => setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, ""))}
+              placeholder={t("realHandlePh")}
+              autoComplete="username"
+              maxLength={20}
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-sm text-muted">{t("realNameLabel")}</label>
+            <input
+              className={inputCls}
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder={t("realNamePh")}
+              autoComplete="name"
+              maxLength={60}
+              required
+            />
+          </div>
+          {error && (
+            <p className="rounded-2xl border border-danger/40 bg-danger/10 px-4 py-2 text-sm text-danger">{error}</p>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="h-12 w-full cursor-pointer rounded-2xl bg-accent font-semibold text-ink disabled:cursor-wait disabled:opacity-60"
+          >
+            {busy ? "…" : t("realSaveProfile")}
+          </button>
+        </form>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full cursor-pointer text-center text-sm text-muted underline-offset-4 hover:underline"
+        >
+          {t("realSignOut")}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+type FoundUser = { userId: string; handle: string; displayName: string | null; avatar: string | null };
+
+function NewChatSheet({
+  t,
+  onClose,
+  onOpenDm,
+  onCreateGroup,
+}: {
+  t: (k: CopyKey) => string;
+  onClose: () => void;
+  onOpenDm: (user: FoundUser) => void;
+  onCreateGroup: (name: string, handles: string[]) => void;
+}) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<FoundUser[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"dm" | "group">("dm");
+  const [picked, setPicked] = useState<FoundUser[]>([]);
+  const [groupName, setGroupName] = useState("");
+
+  useEffect(() => {
+    const query = q.trim();
+    if (query.length < 2) {
+      setResults([]);
+      return;
+    }
+    let cancelled = false;
+    setBusy(true);
+    const timer = window.setTimeout(() => {
+      searchServerUsers({ data: { q: query } })
+        .then((rows) => {
+          if (!cancelled) setResults(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setBusy(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [q]);
+
+  function togglePick(user: FoundUser) {
+    setPicked((prev) =>
+      prev.some((p) => p.handle === user.handle)
+        ? prev.filter((p) => p.handle !== user.handle)
+        : [...prev, user],
+    );
+  }
+
+  const inputCls =
+    "h-12 w-full rounded-2xl border border-line bg-raised px-4 text-fg placeholder:text-faint outline-none focus:border-accent";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60" onClick={onClose}>
+      <div
+        className="flex max-h-[85vh] w-full max-w-[430px] flex-col overflow-hidden rounded-t-3xl bg-bg text-fg"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="flex items-center gap-2 px-2 py-2">
+          <button className="grid h-11 w-11 place-items-center" onClick={onClose} aria-label={t("back")}>
+            <X />
+          </button>
+          <h2 className="text-base font-semibold">{t("realNewChat")}</h2>
+        </header>
+        <div className="flex gap-2 px-4 pb-2">
+          <button
+            className={`flex-1 cursor-pointer rounded-full py-2 text-sm font-semibold ${mode === "dm" ? "bg-accent text-ink" : "bg-surface text-fg"}`}
+            onClick={() => setMode("dm")}
+          >
+            {t("realNewChat")}
+          </button>
+          <button
+            className={`flex-1 cursor-pointer rounded-full py-2 text-sm font-semibold ${mode === "group" ? "bg-accent text-ink" : "bg-surface text-fg"}`}
+            onClick={() => setMode("group")}
+          >
+            {t("realCreateGroup")}
+          </button>
+        </div>
+        {mode === "group" && (
+          <div className="px-4 pb-2">
+            <input
+              className={inputCls}
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              placeholder={t("realGroupName")}
+              maxLength={60}
+            />
+            {picked.length > 0 && (
+              <p className="mt-2 text-sm text-muted">{picked.map((p) => `@${p.handle}`).join(", ")}</p>
+            )}
+          </div>
+        )}
+        <div className="px-4 pb-2">
+          <label className="flex h-11 items-center gap-2 rounded-full bg-surface px-4 text-muted">
+            <Search size={16} />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={t("realSearchPh")}
+              className="w-full bg-transparent text-sm text-fg outline-none placeholder:text-faint"
+            />
+          </label>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+          {busy && <p className="px-4 py-4 text-center text-sm text-muted">…</p>}
+          {!busy && q.trim().length >= 2 && results.length === 0 && (
+            <p className="px-4 py-8 text-center text-sm text-muted">{t("realNoUsers")}</p>
+          )}
+          {results.map((user) => {
+            const on = picked.some((p) => p.handle === user.handle);
+            return (
+              <button
+                key={user.userId}
+                className="flex w-full items-center gap-3 px-4 py-3 text-start"
+                onClick={() => (mode === "group" ? togglePick(user) : onOpenDm(user))}
+              >
+                <Avatar
+                  initials={(user.displayName ?? user.handle).slice(0, 2).toUpperCase()}
+                  av=""
+                  ring={mode === "group" && on}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{user.displayName ?? user.handle}</span>
+                  <span className="block truncate text-sm text-muted">@{user.handle}</span>
+                </span>
+                {mode === "group" && (
+                  <span className={`h-5 w-5 rounded-full border ${on ? "border-accent bg-accent" : "border-line"}`} />
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {mode === "group" && (
+          <div className="px-4 pb-6">
+            <button
+              className="h-12 w-full cursor-pointer rounded-2xl bg-accent font-semibold text-ink disabled:opacity-50"
+              disabled={!groupName.trim() || picked.length === 0}
+              onClick={() => onCreateGroup(groupName.trim(), picked.map((p) => p.handle))}
+            >
+              {t("realCreateGroup")}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -4820,6 +5721,7 @@ function Chats({
   lockedUnlocked,
   onRequestLockedFolder,
   onToggleLockedChat,
+  onNewChat,
 }: {
   t: (k: CopyKey, v?: Record<string, string | number>) => string;
   query: string;
@@ -4827,6 +5729,7 @@ function Chats({
   chats: Chat[];
   onOpen: (id: string) => void;
   onSettings: () => void;
+  onNewChat?: () => void;
   onStore: () => void;
   statuses: StatusItem[];
   showMyStatus?: boolean;
@@ -4899,7 +5802,7 @@ function Chats({
     <section className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
         <div className="flex min-w-0 items-center gap-2">
-          <img src="/logo-mark.png?v=2" alt="Fulgor" className="h-12 w-12 shrink-0 object-contain" />
+          <img src="/logo-mark.png?v=3" alt="Fulgor" className="h-12 w-12 shrink-0 object-contain" />
           <h1 className="truncate text-lg font-semibold tracking-tight">
             Fulgor<span className="text-accent">Chat</span>
           </h1>
@@ -4925,7 +5828,7 @@ function Chats({
                 })()}
               />
             </svg>
-            <img src="/logo-mark.png?v=2" alt="" className="h-[26px] w-[26px] object-contain" />
+            <img src="/logo-mark.png?v=3" alt="" className="h-[26px] w-[26px] object-contain" />
             {unseen > 0 && (
               <span className="absolute -top-0.5 -end-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-ink">
                 {unseen}
@@ -4935,6 +5838,11 @@ function Chats({
           <button className="grid h-11 w-11 place-items-center text-accent" onClick={onStore} aria-label={t("store")}>
             <Store size={22} />
           </button>
+          {onNewChat && (
+            <button className="grid h-11 w-11 place-items-center text-accent" onClick={onNewChat} aria-label={t("realNewChat")}>
+              <MessageCircle size={22} />
+            </button>
+          )}
           <button className="grid h-11 w-11 place-items-center text-fg" onClick={onSettings} aria-label={t("tabSettings")}>
             <Settings size={22} />
           </button>
@@ -5371,6 +6279,7 @@ function Thread({
   onStopLive,
   onViewOnce,
   thinking,
+  typingText,
   speaking,
   onReadThread,
   onReadLine,
@@ -5439,6 +6348,7 @@ function Thread({
   onStopLive: (messageId: string) => void;
   onViewOnce: (messageId: string) => void;
   thinking: boolean;
+  typingText?: string;
   speaking: boolean;
   onReadThread: () => void;
   onReadLine: (text: string) => void;
@@ -5462,8 +6372,8 @@ function Thread({
   allContacts: Chat[];
   replyTo: ReplyRef | null;
   onReply: (ref: ReplyRef | null) => void;
-  onForward: (text: string) => void;
-  onSaveToSaved: (text: string) => void;
+  onForward: (text: string, sourceId?: string) => void;
+  onSaveToSaved: (text: string, sourceId?: string) => void;
   onReact: (messageId: string, emoji: string) => void;
   onChannelReact: (messageId: string, emoji: string) => void;
   channelFollow: boolean;
@@ -5479,8 +6389,10 @@ function Thread({
 }) {
   const shown = visiblePresence(chat);
   const canWrite = (!chat.group || chat.sendMode !== "admins" || isGroupAdmin(chat)) && !chat.channel;
-  const status = chat.saved
-    ? ""
+  const status = typingText
+    ? typingText
+    : chat.saved
+      ? ""
     : chat.agent
       ? thinking
         ? t("agentThinking")
@@ -5616,6 +6528,10 @@ function Thread({
   const pinnedMessages = (chat.pinned ?? [])
     .map((id) => chat.messages.find((m) => m.id === id))
     .filter((m): m is Msg => m !== undefined && !m.removed && !m.deletedForMe);
+  // Citazione in bozza: se l'originale è stato eliminato (per tutti o per
+  // me) dopo aver aperto la bozza, la bozza mostra il segnaposto e mai il testo.
+  const replyOrig = replyTo ? chat.messages.find((x) => x.id === replyTo.id) : undefined;
+  const replyGone = !!replyTo && (!replyOrig || !!replyOrig.removed || !!replyOrig.deletedForMe);
   const bubble =
     textScale === "s" ? "text-[13px]" : textScale === "l" ? "text-[18px]" : "text-[15px]";
 
@@ -6690,7 +7606,7 @@ function Thread({
                       </button>
                     </span>
                   )}
-                  {!m.kind && editingId === m.id ? (
+                  {!m.kind && editingId === m.id && !m.removed ? (
                     <span className="block">
                       <textarea
                         value={editText}
@@ -6782,11 +7698,11 @@ function Thread({
                   ))}
                 </div>
                 <div className="flex items-center gap-1">
-                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("forward")} onClick={() => { onForward(plainOf(m, t)); setActionId(null); }}>
+                  <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("forward")} onClick={() => { onForward(plainOf(m, t), m.sourceId ?? m.id); setActionId(null); }}>
                     <Share2 size={14} />
                   </button>
                   {!chat.saved && (
-                    <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("saveToSaved")} onClick={() => { onSaveToSaved(plainOf(m, t)); setActionId(null); }}>
+                    <button type="button" className="grid h-8 w-8 place-items-center rounded-full bg-raised text-fg" aria-label={t("saveToSaved")} onClick={() => { onSaveToSaved(plainOf(m, t), m.sourceId ?? m.id); setActionId(null); }}>
                       <Bookmark size={14} />
                     </button>
                   )}
@@ -7144,7 +8060,7 @@ function Thread({
           <span className="w-1 self-stretch rounded-full bg-accent" />
           <span className="min-w-0 flex-1">
             <span className="block text-xs font-medium text-accent">{replyTo.sender}</span>
-            <span className="block truncate text-sm text-muted">{replyTo.snippet}</span>
+            <span className="block truncate text-sm text-muted">{replyGone ? t("replyUnavailable") : replyTo.snippet}</span>
           </span>
           <button className="grid h-8 w-8 place-items-center text-faint" onClick={() => onReply(null)} aria-label={t("voiceClose")}>
             <X size={16} />
@@ -7933,9 +8849,25 @@ function VoiceTalk({
         if (again.ok) spoken = again.audio;
       }
       if (!spoken) {
+        // Voce Gemini non disponibile: la risposta si sente comunque con la
+        // voce del telefono, poi si continua ad ascoltare.
+        setPhase("speak");
+        const local = speakLocal(res.reply, lang, (level) => {
+          if (!dead.current) setPulse(level);
+        });
+        const stopLocal = () => local.stop();
+        audioRef.current = { pause: stopLocal } as HTMLAudioElement;
+        const done = await local.done;
+        if (audioRef.current && (audioRef.current as { pause?: () => void }).pause === stopLocal) audioRef.current = null;
+        if (dead.current) return;
+        if (done === "error") {
+          setPhase("idle");
+          setProblem(true);
+          setLine(t("voiceFail"));
+          return;
+        }
         setPhase("idle");
-        setProblem(true);
-        setLine(t("voiceFail"));
+        void listen();
         return;
       }
       setPhase("speak");
@@ -8606,6 +9538,7 @@ function Contacts({
   chats,
   onOpen,
   seePresence = true,
+  onNewChat,
 }: {
   t: (k: CopyKey) => string;
   query: string;
@@ -8613,11 +9546,20 @@ function Contacts({
   chats: Chat[];
   onOpen: (id: string) => void;
   seePresence?: boolean;
+  onNewChat?: () => void;
 }) {
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <header className="px-4 pt-4 pb-2">
+      <header className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
         <h1 className="text-xl font-semibold">{t("contactsTitle")}</h1>
+        {onNewChat && (
+          <button
+            className="flex h-11 cursor-pointer items-center gap-1.5 rounded-full bg-accent px-4 text-sm font-semibold text-ink"
+            onClick={onNewChat}
+          >
+            <Plus size={16} /> {t("realNewChat")}
+          </button>
+        )}
       </header>
       <div className="px-4 pb-2">
         <label className="flex h-11 items-center gap-2 rounded-full bg-surface px-4 text-muted">
@@ -9627,102 +10569,15 @@ function SendScreen({
 
 function AgentScreen({
   t,
-  voiceId,
-  lang,
   onBack,
-  onPick,
   onPreview,
-  onFail,
 }: {
   t: (k: CopyKey) => string;
-  voiceId: string;
-  lang: string;
   onBack: () => void;
-  onPick: (id: string) => void;
-  onPreview: (id: string) => void;
-  onFail: (message: string) => void;
+  onPreview: () => void;
 }) {
-  const voices = [
-    ["eve", "Eve"], ["ara", "Ara"], ["aurora", "Aurora"], ["luna", "Luna"], ["liora", "Liora"],
-    ["celeste", "Celeste"], ["carina", "Carina"], ["iris", "Iris"], ["ursa", "Ursa"],
-    ["leo", "Leo"], ["orion", "Orion"], ["atlas", "Atlas"], ["rex", "Rex"], ["altair", "Altair"],
-    ["helios", "Helios"], ["sirius", "Sirius"], ["kepler", "Kepler"], ["castor", "Castor"],
-    ["cosmo", "Cosmo"], ["helix", "Helix"], ["lumen", "Lumen"], ["lux", "Lux"], ["naksh", "Naksh"],
-    ["perseus", "Perseus"], ["rigel", "Rigel"], ["sal", "Sal"], ["zagan", "Zagan"], ["zenith", "Zenith"],
-  ];
-  const known = new Set(voices.map((v) => v[0]));
-  const recRef = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
-  const [recording, setRecording] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-
-  async function toggleRec() {
-    if (recRef.current && recRef.current.state === "recording") {
-      recRef.current.stop();
-      setRecording(false);
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : MediaRecorder.isTypeSupported("audio/mp4")
-          ? "audio/mp4"
-          : "";
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      chunks.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size) chunks.current.push(e.data);
-      };
-      rec.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop());
-        recRef.current = null;
-        const blob = new Blob(chunks.current, { type: rec.mimeType || mime || "audio/webm" });
-        void createVoice(blob, rec.mimeType || mime || "audio/webm");
-      };
-      rec.start();
-      recRef.current = rec;
-      setRecording(true);
-      setNote("");
-      window.setTimeout(() => {
-        if (rec.state === "recording") rec.stop();
-      }, 30000);
-    } catch {
-      onFail(t("micDenied"));
-    }
-  }
-
-  async function createVoice(blob: Blob, mime: string) {
-    if (blob.size < 800) {
-      setNote(t("cloneFail"));
-      return;
-    }
-    setBusy(true);
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result ?? ""));
-      reader.readAsDataURL(blob);
-    });
-    try {
-      const res = await cloneFulgor({
-        data: { audio: dataUrl.split(",")[1] ?? "", mime, lang },
-      });
-      if (res.ok && res.voiceId) {
-        onPick(res.voiceId);
-        setNote(t("cloneDone"));
-        onPreview(res.voiceId);
-      } else if (res.reason === "locked") {
-        setNote(t("cloneLocked"));
-      } else {
-        setNote(t("cloneFail"));
-      }
-    } catch {
-      setNote(t("cloneFail"));
-    }
-    setBusy(false);
-  }
-
+  // Una sola voce: Gemini "Sulafat" (maschile, calda), gratis. La scelta tra
+  // voci e la clonazione (ex xAI) sono state rimosse: non sono gratis.
   return (
     <section className="h-full min-h-0 flex-1 overflow-y-auto pb-8">
       <header className="flex items-center gap-2 px-2 py-2">
@@ -9732,38 +10587,14 @@ function AgentScreen({
         <h1 className="text-base font-semibold">{t("agentVoiceTitle")}</h1>
       </header>
       <p className="px-4 pb-3 text-sm text-muted">{t("agentVoiceHint")}</p>
-      <div className="mx-4 rounded-2xl bg-surface p-4">
-        <p className="font-medium">{t("cloneVoice")}</p>
-        <p className="mt-1 text-sm text-muted">{t("cloneHint")}</p>
-        <button
-          className="mt-3 h-12 w-full rounded-full bg-accent font-semibold text-ink disabled:opacity-60"
-          disabled={busy}
-          onClick={() => void toggleRec()}
-        >
-          {busy ? t("voiceThink") : recording ? t("cloneStop") : t("cloneRec")}
-        </button>
-        {note && <p className="mt-3 text-sm leading-relaxed text-fg">{note}</p>}
-      </div>
-      <h2 className="px-4 pt-5 pb-1 text-xs font-medium tracking-wide text-accent">{t("voicePreview")}</h2>
-      {!known.has(voiceId) && (
-        <button className="flex h-14 w-full items-center justify-between px-4" onClick={() => onPreview(voiceId)}>
-          <span>{t("myVoice")}</span>
-          <span className="h-2.5 w-2.5 rounded-full bg-accent" />
-        </button>
-      )}
-      {voices.map(([id, name]) => (
-        <button
-          key={id}
-          className="flex h-14 w-full items-center justify-between px-4 text-start"
-          onClick={() => {
-            onPick(id);
-            onPreview(id);
-          }}
-        >
-          <span className="text-base">{name}</span>
-          {voiceId === id && <span className="h-2.5 w-2.5 rounded-full bg-accent" />}
-        </button>
-      ))}
+      <h2 className="px-4 pt-2 pb-1 text-xs font-medium tracking-wide text-accent">{t("voicePreview")}</h2>
+      <button className="flex h-14 w-full items-center justify-between px-4 text-start" onClick={() => onPreview()}>
+        <span>
+          <span className="block text-base">{t("agentName")}</span>
+          <span className="block text-sm text-muted">Gemini · Sulafat</span>
+        </span>
+        <span className="h-2.5 w-2.5 rounded-full bg-accent" />
+      </button>
     </section>
   );
 }
@@ -10239,7 +11070,7 @@ function InfoScreen({
         ? t("mute8h")
         : t("muteWeek");
   const memberIds = chat.memberIds ?? [];
-  const inviteLink = `https://fulgor.chat/join/${chat.id}`;
+  const inviteLink = `${APP_URL}/?join=${chat.id}`;
   const status = chat.agent
     ? t("agentStatus")
     : chat.group
@@ -12171,6 +13002,13 @@ function SettingsScreen({
   onBack,
   onRow,
   marks,
+  authEnabled = false,
+  signedIn = false,
+  accountLabel = null,
+  demoMode = false,
+  onToggleDemoMode,
+  onSignIn,
+  onSignOut,
 }: {
   t: (k: CopyKey) => string;
   langLabel: string;
@@ -12191,6 +13029,13 @@ function SettingsScreen({
   onBack: () => void;
   onRow: (key: CopyKey) => void;
   marks: Partial<Record<CopyKey, string>>;
+  authEnabled?: boolean;
+  signedIn?: boolean;
+  accountLabel?: string | null;
+  demoMode?: boolean;
+  onToggleDemoMode?: () => void;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
 }) {
   const sections: { title: CopyKey; rows: { label: CopyKey; sub: CopyKey; action?: "lang" | "theme" | "themes" | "agent" | "store" | "backup"; toggle?: "market" }[] }[] = [
     {
@@ -12293,6 +13138,44 @@ function SettingsScreen({
           </span>
         </button>
       </header>
+      {authEnabled && (
+        <div className="mt-3 px-4">
+          <h2 className="pb-1 text-xs font-medium tracking-wide text-accent">{t("realAccount")}</h2>
+          {signedIn ? (
+            <>
+              <div className="flex items-center justify-between gap-3 py-2">
+                <span className="min-w-0 truncate font-medium">{accountLabel ?? ""}</span>
+                <button
+                  className="shrink-0 cursor-pointer rounded-full bg-raised px-4 py-2 text-sm font-semibold"
+                  onClick={onSignOut}
+                >
+                  {t("realSignOut")}
+                </button>
+              </div>
+              <button
+                className="flex w-full cursor-pointer items-center justify-between gap-3 py-2 text-start"
+                onClick={onToggleDemoMode}
+                aria-pressed={demoMode}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{t("realDemoMode")}</span>
+                  <span className="block truncate text-sm text-muted">{t("realDemoModeSub")}</span>
+                </span>
+                <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${demoMode ? "bg-accent" : "bg-raised"}`}>
+                  <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${demoMode ? "start-5" : "start-0.5"}`} />
+                </span>
+              </button>
+            </>
+          ) : (
+            <button
+              className="mt-1 w-full cursor-pointer rounded-2xl bg-accent py-3 text-sm font-semibold text-ink"
+              onClick={onSignIn}
+            >
+              {t("realSignIn")}
+            </button>
+          )}
+        </div>
+      )}
       {sections.map((section) => (
         <div key={section.title} className="mt-3">
           <h2 className="px-4 pb-1 text-xs font-medium tracking-wide text-accent">{t(section.title)}</h2>
