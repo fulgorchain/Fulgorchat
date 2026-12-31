@@ -36,9 +36,9 @@ const pickTheme = async (id) => {
   await page.waitForTimeout(300);
 };
 // Tutte le backgroundImage non-vuote presenti nella vista corrente
-// (le schede Temi sono <button>, lo scroller del thread è un <div>).
+// (le schede Temi sono <button>, lo sfondo a tutto schermo del thread è sul <section>).
 const bgImages = async () => page.evaluate(() =>
-  [...document.querySelectorAll("div, button")]
+  [...document.querySelectorAll("section, div, button")]
     .map((d) => getComputedStyle(d).backgroundImage)
     .filter((v) => v && v !== "none"),
 );

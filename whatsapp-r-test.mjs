@@ -12,7 +12,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const text = async () => (await page.locator("body").innerText()).replace(/\s+/g, " ");
 const bgImages = () =>
-  page.evaluate(() => [...document.querySelectorAll("div")].map((d) => d.style.backgroundImage).filter(Boolean));
+  page.evaluate(() => [...document.querySelectorAll("section, div")].map((d) => d.style.backgroundImage).filter(Boolean));
 
 await page.goto(BASE, { waitUntil: "networkidle" });
 await page.getByText("FulgorChat").first().waitFor({ timeout: 10000 });

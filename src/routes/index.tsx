@@ -761,7 +761,7 @@ function decodeBackup(text: string): BackupFile | null {
 }
 
 type Screen = "chats" | "calls" | "thread" | "contacts" | "wallet" | "send" | "settings" | "language" | "theme" | "themes" | "agent" | "store" | "group" | "backup" | "prefs" | "info" | "starred" | "broadcast" | "community";
-type PrefsPage = "profile" | "phone" | "privacy" | "security" | "private" | "blocked" | "limits" | "storage" | "help" | "terms" | "logout" | "receive" | "tones";
+type PrefsPage = "profile" | "phone" | "privacy" | "security" | "private" | "blocked" | "limits" | "storage" | "help" | "terms" | "logout" | "receive" | "tones" | "wallpaper";
 
 type ToneId = "default" | "chime" | "ping" | "soft";
 const TONES: { id: ToneId; key: CopyKey; seq: number[] }[] = [
@@ -1354,7 +1354,13 @@ function Home() {
   const [vibrateOn, setVibrateOn] = useState(true);
   const [enterSends, setEnterSends] = useState(true);
   const [textScale, setTextScale] = useState<"s" | "m" | "l">("m");
-  const [wall, setWall] = useState("");
+  const [wall, setWall] = useState(() => {
+    try {
+      return localStorage.getItem("fc-wall") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [walls, setWalls] = useState<Record<string, string>>({});
   const [voiceId, setVoiceId] = useState("eve");
   const [skinId, setSkinId] = useState("owl");
@@ -1414,7 +1420,6 @@ function Home() {
     setAutoDownload(localStorage.getItem("fc-auto") !== "0");
     const size = localStorage.getItem("fc-size");
     if (size === "s" || size === "m" || size === "l") setTextScale(size);
-    setWall(localStorage.getItem("fc-wall") ?? "");
     const rawWalls = localStorage.getItem("fc-walls");
     if (rawWalls) {
       try {
@@ -3655,6 +3660,8 @@ function Home() {
           }}
           onBack={() => setScreen("settings")}
           onSaved={() => setToast(t("prefSaved"))}
+          wall={wall}
+          setWall={setWall}
         />
       )}
       {screen === "settings" && (
@@ -3725,11 +3732,6 @@ function Home() {
               setTextScale((v) => (v === "s" ? "m" : v === "m" ? "l" : "s"));
               return;
             }
-            if (key === "wallpaper") {
-              const walls = ["", "#101820", "#1a1408", "#12161c", "#182016", ...WALLPAPERS.map((w) => w.src)];
-              setWall((v) => walls[(walls.indexOf(v) + 1) % walls.length] ?? "");
-              return;
-            }
             if (key === "clearHistory") {
               setChats((prev) =>
                 prev.map((c) => ({ ...c, messages: [], unread: 0, previewKey: undefined, previewRaw: undefined })),
@@ -3776,6 +3778,7 @@ function Home() {
               storageMgmt: "storage",
               networkUse: "storage",
               mediaQuality: "storage",
+              wallpaper: "wallpaper",
               help: "help",
               terms: "terms",
               version: "help",
@@ -6113,9 +6116,11 @@ function Thread({
     }
   }
 
-  // Sfondo a tutto schermo (per-chat > tema > globale): applicato al contenitore
+  // Sfondo a tutto schermo (per-chat > globale > tema): applicato al contenitore
   // esterno della chat, così copre header, messaggi e compositore senza tagli.
-  const threadBg = wall || themeBackground || fallbackWall;
+  // Lo sfondo globale scelto dall'utente vince sullo sfondo del tema, altrimenti
+  // l'impostazione "Sfondo chat" non si vedrebbe mai in nessuna chat.
+  const threadBg = wall || fallbackWall || themeBackground;
   const threadBgStyle: CSSProperties | undefined = !threadBg
     ? undefined
     : threadBg.startsWith("data:") || threadBg.startsWith("/") || threadBg.startsWith("http")
@@ -11472,6 +11477,8 @@ function PrefsScreen({
   onCopy,
   onBack,
   onSaved,
+  wall,
+  setWall,
 }: {
   t: (k: CopyKey, v?: Record<string, string | number>) => string;
   page: PrefsPage;
@@ -11519,6 +11526,8 @@ function PrefsScreen({
   onCopy: () => void;
   onBack: () => void;
   onSaved: () => void;
+  wall: string;
+  setWall: (v: string) => void;
 }) {
   const title =
     page === "profile"
@@ -11545,7 +11554,9 @@ function PrefsScreen({
                         ? t("terms")
                         : page === "logout"
                           ? t("logout")
-                          : t("receive");
+                          : page === "wallpaper"
+                            ? t("wallpaper")
+                            : t("receive");
   const people = chats.filter((chat) => !chat.group && !chat.agent);
   const [editSrc, setEditSrc] = useState<string | null>(null);
   const [openFolder, setOpenFolder] = useState<"photo" | "media" | null>(null);
@@ -11879,6 +11890,54 @@ function PrefsScreen({
             ))}
           </div>
         )}
+        {page === "wallpaper" && (
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex flex-wrap gap-3">
+              {WALL_COLORS.map((color) => (
+                <button
+                  key={color || "default"}
+                  className={`h-11 w-11 rounded-full border border-line ${wall === color ? "ring-2 ring-accent" : ""}`}
+                  style={{ background: color || "#0c1014" }}
+                  onClick={() => setWall(color)}
+                  aria-label={color || t("wallReset")}
+                />
+              ))}
+            </div>
+            <div className="mt-3 grid grid-cols-4 gap-2">
+              {WALLPAPERS.map((wp) => (
+                <button
+                  key={wp.src}
+                  className={`h-20 overflow-hidden rounded-xl border border-line ${wall === wp.src ? "ring-2 ring-accent" : ""}`}
+                  onClick={() => setWall(wp.src)}
+                  aria-label={wp.name}
+                >
+                  <img src={wp.src} alt={wp.name} className="h-full w-full object-cover" loading="lazy" />
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <label className="grid h-11 cursor-pointer place-items-center rounded-full bg-accent text-sm font-semibold text-ink">
+                {t("wallPhoto")}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    void chatWall(file).then((url) => {
+                      if (url) setWall(url);
+                    });
+                  }}
+                />
+              </label>
+              <button className="h-11 rounded-full bg-raised text-sm font-medium" onClick={() => setWall("")}>
+                {t("wallReset")}
+              </button>
+            </div>
+          </div>
+        )}
         {page === "storage" && (
           <>
             <p className="text-sm leading-relaxed text-muted">{t("folderHint")}</p>
@@ -12207,7 +12266,6 @@ function SettingsScreen({
         { label: "soundMsg", sub: "soundSub" },
         { label: "soundSend", sub: "soundSendSub" },
         { label: "vibration", sub: "vibrationSub" },
-        { label: "wallpaper", sub: "wallpaperSub" },
       ],
     },
     {
