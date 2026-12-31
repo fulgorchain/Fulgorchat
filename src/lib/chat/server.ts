@@ -198,18 +198,81 @@ export const searchUsers = createServerFn({ method: "GET" })
       handle: string;
       display_name: string | null;
       avatar: string | null;
+      public_key_jwk: string | null;
     }>`
-      select user_id, handle, display_name, avatar from profiles
-      where user_id <> ${context.userId}
-        and handle is not null
-        and (lower(handle) like ${q} or lower(display_name) like ${q})
-      order by handle asc limit 20`;
+      select p.user_id, p.handle, p.display_name, p.avatar, pk.public_key_jwk
+      from profiles p
+      left join public_keys pk on pk.user_id = p.user_id
+      where p.user_id <> ${context.userId}
+        and p.handle is not null
+        and (lower(p.handle) like ${q} or lower(p.display_name) like ${q})
+      order by p.handle asc limit 20`;
     return rows.map((r) => ({
       userId: r.user_id,
       handle: r.handle,
       displayName: r.display_name,
       avatar: r.avatar,
+      // Chiave pubblica E2EE del peer (null se non ha ancora pubblicato):
+      // il client la usa per cifrare i DM senza round-trip extra.
+      publicKeyJwk: r.public_key_jwk,
     }));
+  });
+
+// ── Chiavi pubbliche E2EE ──────────────────────────────────────────────────
+// Elenco chiavi identità (migrations/0003_e2ee.sql): una riga per utente,
+// l'ultima chiave pubblicata vince. Il server non vede mai le private.
+
+const publishPublicKeyInput = z.object({
+  publicKeyJwk: z.string().min(10).max(2000),
+});
+
+function isValidPublicJwk(value: unknown): value is Record<string, unknown> {
+  const o = value as Record<string, unknown> | null;
+  const b64url43 = /^[A-Za-z0-9_-]{43}$/;
+  return (
+    !!o &&
+    o.kty === "EC" &&
+    o.crv === "P-256" &&
+    typeof o.x === "string" &&
+    typeof o.y === "string" &&
+    b64url43.test(o.x) &&
+    b64url43.test(o.y)
+  );
+}
+
+export const publishPublicKey = createServerFn({ method: "POST" })
+  .validator((data: unknown) => publishPublicKeyInput.parse(data))
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data.publicKeyJwk);
+    } catch {
+      throw new Error("Chiave pubblica non valida");
+    }
+    if (!isValidPublicJwk(parsed)) {
+      throw new Error("Chiave pubblica non valida");
+    }
+    const sql = await getSql();
+    await sql`
+      insert into public_keys (user_id, public_key_jwk)
+      values (${context.userId}, ${data.publicKeyJwk})
+      on conflict (user_id) do update set
+        public_key_jwk = excluded.public_key_jwk,
+        updated_at = now()`;
+    return { ok: true };
+  });
+
+const getPublicKeyInput = z.object({ userId: z.string().min(1).max(100) });
+
+export const getPublicKey = createServerFn({ method: "GET" })
+  .validator((data: unknown) => getPublicKeyInput.parse(data))
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const rows = await sql<{ public_key_jwk: string }>`
+      select public_key_jwk from public_keys where user_id = ${data.userId}`;
+    return { publicKeyJwk: rows[0]?.public_key_jwk ?? null };
   });
 
 // ── Conversazioni ──────────────────────────────────────────────────────────
@@ -263,12 +326,15 @@ export const listConversations = createServerFn({ method: "GET" })
       user_id: string;
       handle: string | null;
       display_name: string | null;
+      public_key_jwk: string | null;
       last_seen_ms: number | null;
     }>`
       select cm.conversation_id, cm.user_id, p.handle, p.display_name,
+        pk.public_key_jwk,
         floor(extract(epoch from pr.last_seen_at) * 1000)::bigint as last_seen_ms
       from conversation_members cm
       left join profiles p on p.user_id = cm.user_id
+      left join public_keys pk on pk.user_id = cm.user_id
       left join presence pr on pr.user_id = cm.user_id
       where cm.conversation_id in (select conversation_id from conversation_members where user_id = ${me})`;
 
@@ -300,6 +366,9 @@ export const listConversations = createServerFn({ method: "GET" })
                 userId: peer.user_id,
                 handle: peer.handle,
                 displayName: peer.display_name,
+                // Chiave pubblica E2EE del peer (null se non ha ancora
+                // pubblicato): il client cifra i DM senza round-trip extra.
+                publicKeyJwk: peer.public_key_jwk,
                 online:
                   peer.last_seen_ms !== null &&
                   now - peer.last_seen_ms < ONLINE_MS,

@@ -98,8 +98,76 @@ Tutte con `authMiddleware`. Mai fidarsi di id dal client.
   tipi esistenti `Chat`/`Msg` così il rendering esistente è riutilizzato.
   Invio ottimistico + conferma server. `markRead` quando la chat è aperta.
   Indicatore "sta scrivendo" e pallino online dal polling.
-- Niente diciture E2EE: la fase 1 è TLS + messaggi sul server. Non scriverlo
-  da nessuna parte.
+- Diciture E2EE: solo dove è vero. La fase 1 era TLS + messaggi sul
+  server (niente E2EE); dal lotto 2b le chat 1:1 sono E2EE (vedi sezione
+  sopra) e i gruppi no — mai affermare E2EE per i gruppi, per la demo o
+  per il meccanismo locale `sealText`/`openText`.
+
+## Crittografia end-to-end delle chat 1:1 (lotto 2b)
+
+Solo le chat 1:1 sono E2EE. I gruppi NON lo sono: i loro corpi restano in
+chiaro sul server e l'UI non deve mai affermarlo (il bot Fulgor lo sa:
+`CHAT_SYSTEM` dice "One-to-one chats are end-to-end encrypted; group chats
+are not yet."). La sigla "(E2EE)" è stata tolta da `privateChat` in tutti i
+15 pack i18n (in demo quella chat non è E2EE); in modalità reale la testata
+della thread 1:1 mostra un badge vero (lucchetto + `e2eeBadge`) solo dove la
+cifratura è attiva.
+
+- **Chiave identità**: per utente per dispositivo, coppia ECDH P-256
+  (WebCrypto), generata al primo uso in modalità reale (dopo l'onboarding).
+  Privata in localStorage (`fc-e2ee-priv`, stessa custodia della chiave
+  wallet `fc-key`); pubblica (JWK) pubblicata sul server
+  (`migrations/0003_e2ee.sql`: `public_keys(user_id PK, public_key_jwk)`).
+  Nuovo dispositivo = nuova coppia. Server functions: `publishPublicKey`,
+  `getPublicKey`; la chiave del peer viaggia anche in `listConversations`
+  (peer) e `searchUsers`, così il client non fa round-trip extra.
+- **Chiave di chat**: ECDH(privata mia, pubblica peer) → HKDF-SHA256 →
+  AES-256-GCM. Deterministica per coppia di identità: se il peer ruota la
+  chiave, il portachiavi locale (`fc-e2ee-keyring`, max 5 chiavi per peer)
+  conserva le vecchie e la decifratura le prova in ordine — i vecchi
+  messaggi restano leggibili.
+- **Messaggi**: AES-GCM, IV casuale 96 bit per messaggio, formato body
+  `e2ee.v1.<iv-base64url>.<ct-base64url>`. Il server memorizza e inoltra
+  solo cifrato (lo schema `messages.body TEXT` non cambia). Il client
+  decifra dopo il fetch, prima di mappare su `Msg` — unico punto di
+  passaggio `sealOutgoing` / `openIncoming` in `src/lib/chat/client.ts`
+  (testi in uscita/entrata, anteprime in lista, citazioni). L'ottimistico
+  mostra il testo in chiaro (è il mio messaggio); solo il body che va al
+  server è cifrato. Se il peer non ha ancora una chiave pubblica l'invio
+  fallisce con un avviso (`e2eePeerNoKey`): mai ripiegare in chiaro.
+- **Media**: chiave casuale per file, byte cifrati AES-GCM, upload del
+  cifrato su Blob (riusa `uploadImage`: il Blob contiene byte cifrati, non
+  un JPEG — l'etichetta `image/jpeg` è solo il vettore di trasporto).
+  Chiave+IV viaggiano dentro il corpo cifrato JSON
+  (`{mediaUrl, mediaKey, mediaIv}`); il client scarica e decifra in locale.
+- **Meccanismo locale `sealText`/`openText`** (chiave dispositivo
+  `fc-secret`): resta com'è, cifra solo in locale — NON è E2EE e non viene
+  presentato come tale.
+
+### Limiti onesti (fase 1)
+
+- **Niente forward secrecy**: ECDH statico — chiave dispositivo rubata →
+  vecchi messaggi esposti. Ratchet (Double Ratchet) = fase 2.
+- **Niente verifica chiavi fuori banda**: trust-on-first-use via elenco
+  server — un server compromesso potrebbe fare MITM. Numeri di sicurezza
+  (confronto impronte) = fase 2.
+- **Chiavi legate al dispositivo, nessun backup** in fase 1: nuovo
+  dispositivo = vecchi messaggi non leggibili lì. Inoltre l'elenco tiene
+  una sola chiave per utente: se lo stesso account entra da due dispositivi,
+  l'ultima chiave pubblicata vince e l'altro dispositivo non decifra i
+  messaggi nuovi.
+- **Metadati visibili al server**: chi parla con chi, quando, dimensioni
+  dei messaggi (il contenuto no).
+- **Gruppi non E2EE.**
+
+### Test
+
+`e2ee-test.mjs` (Playwright, contro il dev server 8081 con auth ON e
+PGLite): due utenti si scambiano messaggi; le risposte delle server function
+vengono intercettate e i `body` memorizzati risultano `e2ee.v1.…` senza mai
+contenere il chiaro; un terzo utente con altre chiavi non decifra; la
+manomissione di un byte fa fallire il tag AES-GCM; round-trip media a
+livello crypto; i messaggi di gruppo restano in chiaro sul server.
 
 ## Cosa resta demo (onesto, non finto)
 

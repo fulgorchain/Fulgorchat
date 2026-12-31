@@ -107,12 +107,15 @@ import {
 } from "@/lib/chat/server";
 import {
   compressImage,
-  openIncoming,
+  encryptMediaForUpload,
+  ensureE2eeIdentity,
+  isNoPeerKeyError,
   sealOutgoing,
   toChat,
   toMsg,
   uploadChatImage,
   useRealtimeSync,
+  type E2eePeerCtx,
   type RealProfile,
   type SyncBatch,
 } from "@/lib/chat/client";
@@ -264,6 +267,10 @@ type Chat = {
   initials: string;
   av: string;
   handle?: string;
+  // Chat reale 1:1: chiave pubblica E2EE del peer e suo user id (servono a
+  // cifrare gli invii; null se il peer non ha ancora pubblicato la chiave).
+  peerPublicKey?: string | null;
+  peerUserId?: string;
   previewKey?: CopyKey;
   previewRaw?: string;
   timeKey?: CopyKey;
@@ -291,6 +298,16 @@ type Chat = {
   // dalle chat fissate (flag `pin` in ChatFlag).
   pinned?: string[];
 };
+
+/** Contesto E2EE di una chat reale: DM → chiave del peer, gruppo → chiaro. */
+function peerCtxOf(c: Chat): E2eePeerCtx | null {
+  if (c.group) return { kind: "group" };
+  return {
+    kind: "dm",
+    peerUserId: c.peerUserId,
+    peerPublicKeyJwk: c.peerPublicKey ?? null,
+  };
+}
 
 type ChatFlag = { pin?: boolean; mute?: boolean; archive?: boolean; pinAt?: number; mutedUntil?: number | null };
 
@@ -1469,6 +1486,9 @@ function Home() {
   const [realChats, setRealChats] = useState<Chat[]>([]);
   const [realProfile, setRealProfile] = useState<RealProfile | null>(null);
   const [realProfileState, setRealProfileState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  // E2EE: identità del dispositivo pronta (chiave generata + pubblicata).
+  // Il badge E2EE in testata si mostra solo quando è vera.
+  const [e2eeReady, setE2eeReady] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [typingByConv, setTypingByConv] = useState<Record<string, string>>({});
   const myUserIdRef = useRef("");
@@ -1520,18 +1540,35 @@ function Home() {
       const peerIds: Record<string, string> = {};
       for (const cv of convs) if (cv.peer) peerIds[cv.id] = cv.peer.userId;
       peerIdByConvRef.current = peerIds;
+      const mapped = await Promise.all(
+        convs.map((cv) => toChat(cv, me, t("sentPhoto"), t("e2eeUnreadable"))),
+      );
       setRealChats((prev) => {
         const prevById = new Map(prev.map((c) => [c.id, c]));
-        return convs.map((cv) => {
-          const mapped = toChat(cv, me, t("sentPhoto"));
-          const old = prevById.get(cv.id);
-          return old ? { ...mapped, messages: old.messages } : mapped;
+        return mapped.map((m) => {
+          const old = prevById.get(m.id);
+          return old ? { ...m, messages: old.messages } : m;
         });
       });
     } catch {
       /* resta la lista precedente */
     }
   }
+
+  // E2EE: all'ingresso in modalità reale genera l'identità del dispositivo
+  // (se manca) e pubblica la chiave pubblica sul server.
+  useEffect(() => {
+    if (!realMode) return;
+    let cancelled = false;
+    ensureE2eeIdentity()
+      .then(() => {
+        if (!cancelled) setE2eeReady(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [realMode]);
 
   useEffect(() => {
     if (realMode) void refreshRealConversations();
@@ -1550,7 +1587,12 @@ function Home() {
 
   // Fusione di un batch di sync nello stato locale (solo lettura di ref:
   // niente side-effect dentro gli updater, sicuri anche con StrictMode).
-  function applySyncBatch(batch: SyncBatch) {
+  // Fusione di un batch di sync nello stato locale. La decifratura E2EE è
+  // asincrona: prima si decifrano tutti i messaggi nuovi (senza toccare lo
+  // stato), poi la fusione usa updater funzionali sullo stato più fresco —
+  // così due batch che si sovrappongono non perdono messaggi e i duplicati
+  // (stesso id server) vengono scartati dentro l'updater.
+  async function applySyncBatch(batch: SyncBatch) {
     const me = myUserIdRef.current;
     if (!me) return;
     if (batch.presence.length > 0) {
@@ -1566,23 +1608,30 @@ function Home() {
     for (const tp of batch.typing) typing[tp.conversationId] = tp.displayName ?? tp.handle ?? "";
     setTypingByConv(typing);
     if (batch.messages.length === 0 && batch.receipts.length === 0) return;
-    const current = realChatsRef.current;
-    const byId = new Map(current.map((c) => [c.id, c]));
-    let next = current;
-    let unknown = false;
     if (batch.receipts.length > 0) {
-      next = next.map((c) => {
-        if (!batch.receipts.some((r) => r.conversationId === c.id)) return c;
-        return {
-          ...c,
-          messages: c.messages.map((m) => {
-            const r = batch.receipts.find((x) => x.messageId === m.id);
-            return r && m.mine ? { ...m, receipt: r.status } : m;
-          }),
-        };
-      });
+      setRealChats((prev) =>
+        prev.map((c) => {
+          if (!batch.receipts.some((r) => r.conversationId === c.id)) return c;
+          return {
+            ...c,
+            messages: c.messages.map((m) => {
+              const r = batch.receipts.find((x) => x.messageId === m.id);
+              return r && m.mine ? { ...m, receipt: r.status } : m;
+            }),
+          };
+        }),
+      );
     }
-    const toMark: { conversationId: string; messageId: string }[] = [];
+    if (batch.messages.length === 0) return;
+    // 1) Decifratura (async, niente stato): anteprime incluse — `toMsg`
+    // decifra già testo e citazione, quindi l'anteprima riusa `mapped.text`.
+    const byId = new Map(realChatsRef.current.map((c) => [c.id, c]));
+    const decrypted: {
+      sm: SyncBatch["messages"][number];
+      mapped: Msg;
+      preview: string;
+    }[] = [];
+    let unknown = false;
     for (const sm of batch.messages) {
       const conv = byId.get(sm.conversationId);
       if (!conv) {
@@ -1590,27 +1639,59 @@ function Home() {
         continue;
       }
       if (conv.messages.some((m) => m.id === sm.id)) continue;
-      const mapped = toMsg(sm, me);
-      const open = activeIdRef.current === sm.conversationId;
-      next = next.map((c) =>
-        c.id === sm.conversationId
-          ? {
-              ...c,
-              messages: [...c.messages, mapped],
-              previewRaw:
-                sm.kind === "image"
-                  ? t("sentPhoto")
-                  : sm.senderId === me
-                    ? openIncoming(sm.body)
-                    : `${sm.senderName ?? sm.senderHandle ?? ""}: ${openIncoming(sm.body)}`.trim(),
-              timeRaw: new Date(sm.createdAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-              unread: open || sm.senderId === me ? c.unread : c.unread + 1,
-            }
-          : c,
-      );
-      if (open && sm.senderId !== me) toMark.push({ conversationId: sm.conversationId, messageId: sm.id });
+      const peerCtx = peerCtxOf(conv);
+      const mapped = await toMsg(sm, me, peerCtx, { unreadable: t("e2eeUnreadable") });
+      const preview =
+        sm.kind === "image"
+          ? t("sentPhoto")
+          : sm.senderId === me
+            ? (mapped.text ?? "")
+            : `${sm.senderName ?? sm.senderHandle ?? ""}: ${mapped.text ?? ""}`.trim();
+      decrypted.push({ sm, mapped, preview });
     }
-    if (next !== current) setRealChats(next);
+    if (decrypted.length === 0) {
+      if (unknown) void refreshRealConversations();
+      return;
+    }
+    // 2) Fusione sincrona sullo stato fresco (updater puro: niente
+    // side-effect dentro, sicuro anche con StrictMode).
+    const toMark: { conversationId: string; messageId: string }[] = [];
+    for (const { sm } of decrypted) {
+      if (activeIdRef.current === sm.conversationId && sm.senderId !== me) {
+        toMark.push({ conversationId: sm.conversationId, messageId: sm.id });
+      }
+    }
+    setRealChats((prev) => {
+      const prevById = new Map(prev.map((c) => [c.id, c]));
+      const touched = new Set<string>();
+      for (const { sm } of decrypted) {
+        const conv = prevById.get(sm.conversationId);
+        if (!conv || conv.messages.some((m) => m.id === sm.id)) continue;
+        touched.add(sm.conversationId);
+      }
+      if (touched.size === 0) return prev;
+      return prev.map((c) => {
+        if (!touched.has(c.id)) return c;
+        const incoming = decrypted.filter((d) => d.sm.conversationId === c.id);
+        const fresh = incoming.filter((d) => !c.messages.some((m) => m.id === d.sm.id));
+        if (fresh.length === 0) return c;
+        const open = activeIdRef.current === c.id;
+        const last = fresh[fresh.length - 1];
+        const addedUnread = fresh.filter(
+          (d) => d.sm.senderId !== me && !open,
+        ).length;
+        return {
+          ...c,
+          messages: [...c.messages, ...fresh.map((d) => d.mapped)],
+          previewRaw: last.preview,
+          timeRaw: new Date(last.sm.createdAtMs).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          unread: c.unread + addedUnread,
+        };
+      });
+    });
     for (const m of toMark) void markRealRead(m.conversationId, m.messageId);
     if (unknown) void refreshRealConversations();
   }
@@ -2423,7 +2504,11 @@ function Home() {
     if (!me) return;
     try {
       const res = await getServerMessages({ data: { conversationId } });
-      const msgs = res.messages.map((m) => toMsg(m, me));
+      const conv = realChatsRef.current.find((c) => c.id === conversationId);
+      const peerCtx = conv ? peerCtxOf(conv) : null;
+      const msgs = await Promise.all(
+        res.messages.map((m) => toMsg(m, me, peerCtx, { unreadable: t("e2eeUnreadable") })),
+      );
       setRealChats((prev) => prev.map((c) => (c.id === conversationId ? { ...c, messages: msgs } : c)));
       const lastOther = [...msgs].reverse().find((m) => !m.mine);
       if (lastOther) await markRealRead(conversationId, lastOther.id);
@@ -2849,16 +2934,27 @@ function Home() {
   async function realSend() {
     const text = draft.trim();
     if (!text || !active) return;
-    // Unico punto di passaggio per i testi in uscita (lotto 2b: E2EE).
-    const sealed = sealOutgoing(text);
     const chatId = active.id;
+    const peerCtx = peerCtxOf(active);
+    // Unico punto di passaggio per i testi in uscita (lotto 2b: E2EE): nei
+    // DM `sealed` è la busta cifrata, nei gruppi il testo in chiaro. Se il
+    // peer non ha ancora una chiave pubblica non si invia nulla.
+    let sealed: string;
+    try {
+      sealed = await sealOutgoing(text, peerCtx);
+    } catch (err) {
+      setToast(isNoPeerKeyError(err) ? t("e2eePeerNoKey") : t("realSendError"));
+      return;
+    }
     const isPendingDm = chatId.startsWith("pending:");
     const peerHandle = isPendingDm ? chatId.slice("pending:".length) : undefined;
     const replyToId = replyTo?.id && !replyTo.id.startsWith("tmp-") ? replyTo.id : undefined;
+    // L'ottimistico mostra il testo in chiaro (è il mio messaggio, lo conosco):
+    // solo il body che va al server è cifrato.
     const optimistic: Msg = {
       id: `tmp-${Date.now()}`,
       mine: true,
-      text: sealed,
+      text,
       receipt: "sent",
       fresh: true,
       sentAt: Date.now(),
@@ -2867,7 +2963,7 @@ function Home() {
     setRealChats((prev) =>
       prev.map((c) =>
         c.id === chatId
-          ? { ...c, messages: [...c.messages, optimistic], previewRaw: sealed, timeRaw: t("today") }
+          ? { ...c, messages: [...c.messages, optimistic], previewRaw: text, timeRaw: t("today") }
           : c,
       ),
     );
@@ -2886,7 +2982,9 @@ function Home() {
           ? { peerHandle, body: sealed, replyTo: replyToId }
           : { conversationId: chatId, body: sealed, replyTo: replyToId },
       });
-      const mine = toMsg(res.message, myUserIdRef.current);
+      const mine = await toMsg(res.message, myUserIdRef.current, peerCtx, {
+        unreadable: t("e2eeUnreadable"),
+      });
       setRealChats((prev) =>
         prev.map((c) => {
           if (c.id !== chatId) return c;
@@ -2922,10 +3020,14 @@ function Home() {
   }
 
   // Immagine reale: la URL locale (data: o blob:) viene compressa e caricata
-  // su Vercel Blob, poi inviata come messaggio kind=image.
+  // su Vercel Blob, poi inviata come messaggio kind=image. Nei DM i byte
+  // sono cifrati con chiave casuale per file: sul Blob finisce il cifrato e
+  // chiave+IV viaggiano nella busta cifrata del body; nei gruppi l'immagine
+  // resta in chiaro come prima.
   async function handleRealMedia(url: string) {
     if (!active) return;
     const chatId = active.id;
+    const peerCtx = peerCtxOf(active);
     const isPendingDm = chatId.startsWith("pending:");
     if (isPendingDm) {
       setToast(t("realSendError"));
@@ -2951,27 +3053,39 @@ function Home() {
     try {
       const blob = await (await fetch(url)).blob();
       const dataUrl = await compressImage(blob);
-      const mediaUrl = await uploadChatImage(dataUrl);
-      const res = await sendServerMessage({ data: { conversationId: chatId, body: "", kind: "image", mediaUrl } });
-      const mine = toMsg(res.message, myUserIdRef.current);
+      const sealed = await encryptMediaForUpload(dataUrl, peerCtx);
+      const mediaUrl = await uploadChatImage(sealed.uploadDataUrl);
+      const body =
+        peerCtx?.kind === "dm" && sealed.mediaKey && sealed.mediaIv
+          ? await sealOutgoing(
+              JSON.stringify({ mediaUrl, mediaKey: sealed.mediaKey, mediaIv: sealed.mediaIv }),
+              peerCtx,
+            )
+          : "";
+      const res = await sendServerMessage({ data: { conversationId: chatId, body, kind: "image", mediaUrl } });
+      const mine = await toMsg(res.message, myUserIdRef.current, peerCtx, {
+        unreadable: t("e2eeUnreadable"),
+      });
       setRealChats((prev) =>
         prev.map((c) =>
           c.id === chatId ? { ...c, messages: c.messages.map((m) => (m.id === optimistic.id ? mine : m)) } : c,
         ),
       );
-    } catch {
+    } catch (err) {
       setRealChats((prev) =>
         prev.map((c) =>
           c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== optimistic.id) } : c,
         ),
       );
-      setToast(t("realSendError"));
+      setToast(isNoPeerKeyError(err) ? t("e2eePeerNoKey") : t("realSendError"));
     }
   }
 
   // Apre (o crea in locale) il DM in sospeso verso un handle: la
-  // conversazione vera nasce al primo messaggio inviato.
-  function openPendingDm(user: { handle: string; displayName: string | null }) {
+  // conversazione vera nasce al primo messaggio inviato. La chiave pubblica
+  // E2EE del peer (dai risultati di ricerca) viaggia con la chat in sospeso,
+  // così il primo messaggio è già cifrato.
+  function openPendingDm(user: FoundUser) {
     const id = `pending:${user.handle}`;
     const name = user.displayName ?? user.handle;
     const initials = name
@@ -2983,7 +3097,7 @@ function Home() {
     setRealChats((prev) =>
       prev.some((c) => c.id === id)
         ? prev
-        : [...prev, { id, name, initials: initials || "?", av: "", handle: user.handle, unread: 0, messages: [] }],
+        : [...prev, { id, name, initials: initials || "?", av: "", handle: user.handle, peerPublicKey: user.publicKeyJwk, peerUserId: user.userId, unread: 0, messages: [] }],
     );
     setNewChatOpen(false);
     setActiveId(id);
@@ -3929,6 +4043,14 @@ function Home() {
           onStopLive={(messageId) => patchMessage(messageId, (m) => ({ ...m, liveEnded: true }))}
           onViewOnce={(messageId) => patchMessage(messageId, (m) => ({ ...m, viewedOnce: true }))}
           thinking={thinking && active.agent === true}
+          e2eeActive={
+            realMode &&
+            !!active &&
+            !active.group &&
+            !active.agent &&
+            e2eeReady &&
+            !!active.peerPublicKey
+          }
           typingText={
             realMode && active && typingByConv[active.id]
               ? `${typingByConv[active.id]} ${t("realTyping")}`
@@ -4863,7 +4985,7 @@ function OnboardingScreen({
   );
 }
 
-type FoundUser = { userId: string; handle: string; displayName: string | null; avatar: string | null };
+type FoundUser = { userId: string; handle: string; displayName: string | null; avatar: string | null; publicKeyJwk: string | null };
 
 function NewChatSheet({
   t,
@@ -6317,6 +6439,7 @@ function Thread({
   mediaQuality,
   hint = false,
   onDismissHint,
+  e2eeActive = false,
 }: {
   t: (k: CopyKey, v?: Record<string, string | number>) => string;
   chat: Chat;
@@ -6386,6 +6509,8 @@ function Thread({
   mediaQuality: MediaQuality;
   hint?: boolean;
   onDismissHint?: () => void;
+  /** Chat 1:1 reale con cifratura attiva: mostra il badge E2EE in testata. */
+  e2eeActive?: boolean;
 }) {
   const shown = visiblePresence(chat);
   const canWrite = (!chat.group || chat.sendMode !== "admins" || isGroupAdmin(chat)) && !chat.channel;
@@ -7064,6 +7189,11 @@ function Thread({
           <p className={`flex items-center gap-1 truncate text-xs ${shown === "online" ? "text-online" : shown === "busy" ? "text-danger" : "text-muted"}`}>
             {chat.private && <Shield size={12} />}
             {status}
+            {e2eeActive && (
+              <span className="inline-flex items-center gap-0.5 text-accent">
+                · <Lock size={12} /> {t("e2eeBadge")}
+              </span>
+            )}
           </p>
         </button>
         <div className="ms-auto flex shrink-0">
