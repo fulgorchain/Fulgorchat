@@ -87,6 +87,7 @@ import {
   type CopyKey,
   type LangId,
 } from "@/lib/i18n";
+import { DEFAULT_THEME_ID, THEME_LIST, themeById } from "@/lib/themes";
 import { askFulgor, cloneFulgor, speakFulgor, talkFulgor } from "@/lib/fulgor-agent";
 import { allowAlerts, prepareAlerts, setHomeBadge, showAlert } from "@/lib/alerts";
 import { generateSeedPhrase, isValidSeedPhrase, normalizeSeedPhrase, pickVerifyPositions, seedPhraseMatches, seedPhraseToString } from "@/lib/seed";
@@ -678,6 +679,7 @@ type BackupFile = {
     enterSends?: boolean;
     textScale?: "s" | "m" | "l";
     bubbleOpacity?: number;
+    themeId?: string;
     wall?: string;
     walls?: Record<string, string>;
     voiceId?: string;
@@ -758,7 +760,7 @@ function decodeBackup(text: string): BackupFile | null {
   }
 }
 
-type Screen = "chats" | "calls" | "thread" | "contacts" | "wallet" | "send" | "settings" | "language" | "theme" | "agent" | "store" | "group" | "backup" | "prefs" | "info" | "starred" | "broadcast" | "community";
+type Screen = "chats" | "calls" | "thread" | "contacts" | "wallet" | "send" | "settings" | "language" | "theme" | "themes" | "agent" | "store" | "group" | "backup" | "prefs" | "info" | "starred" | "broadcast" | "community";
 type PrefsPage = "profile" | "phone" | "privacy" | "security" | "private" | "blocked" | "limits" | "storage" | "help" | "terms" | "logout" | "receive" | "tones";
 
 type ToneId = "default" | "chime" | "ping" | "soft";
@@ -1092,6 +1094,7 @@ async function bioVerify(): Promise<{ ok: boolean; reason?: "unavailable" | "can
 function Home() {
   const [lang, setLang] = useState<LangId>("it");
   const [accent, setAccent] = useState("#e2b657");
+  const [themeId, setThemeId] = useState(DEFAULT_THEME_ID);
   const [screen, setScreen] = useState<Screen>("chats");
   const [tab, setTab] = useState<TabId>("chats");
   const [chats, setChats] = useState<Chat[]>(SEED);
@@ -1394,6 +1397,7 @@ function Home() {
 
   const t = (key: CopyKey, vars?: Record<string, string | number>) => translate(lang, key, vars);
   const meta = LANGUAGES.find((l) => l.id === lang)!;
+  const theme = themeById(themeId);
   const active = chats.find((c) => c.id === activeId) ?? null;
   activeIdRef.current = activeId;
 
@@ -1540,6 +1544,7 @@ function Home() {
         if (typeof savedPrefs.autoBackupAt === "number") setAutoBackupAt(savedPrefs.autoBackupAt);
         if (typeof savedPrefs.showMarket === "boolean") setShowMarket(savedPrefs.showMarket);
         if (typeof savedPrefs.bubbleOpacity === "number") setBubbleOpacity(clampBubbleOpacity(savedPrefs.bubbleOpacity));
+        if (typeof savedPrefs.themeId === "string" && THEME_LIST.some((item) => item.id === savedPrefs.themeId)) setThemeId(savedPrefs.themeId);
         const rawStats = localStorage.getItem("fc-stats");
         if (rawStats) {
           try {
@@ -1658,6 +1663,7 @@ function Home() {
         autoBackupAt,
         showMarket,
         bubbleOpacity,
+        themeId,
         notifMsg,
         notifGroup,
         notifCall,
@@ -1666,7 +1672,7 @@ function Home() {
         blocked,
       }),
     );
-  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, bubbleOpacity, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
+  }, [meName, meAbout, mePhone, lastSeen, myPresence, receipts, photoPrivacy, aboutPrivacy, statusPrivacy, twoStepPin, appLock, tone, mediaQuality, autoBackup, autoBackupAt, showMarket, bubbleOpacity, themeId, notifMsg, notifGroup, notifCall, notifIn, spendMax, blocked]);
 
   const skipBalances = useRef(true);
   useEffect(() => {
@@ -3106,6 +3112,7 @@ function Home() {
         enterSends,
         textScale,
         bubbleOpacity,
+        themeId,
         wall,
         walls,
         voiceId,
@@ -3142,6 +3149,7 @@ function Home() {
     if (typeof saved.enterSends === "boolean") setEnterSends(saved.enterSends);
     if (saved.textScale === "s" || saved.textScale === "m" || saved.textScale === "l") setTextScale(saved.textScale);
     if (typeof saved.bubbleOpacity === "number") setBubbleOpacity(clampBubbleOpacity(saved.bubbleOpacity));
+    if (typeof saved.themeId === "string" && THEME_LIST.some((item) => item.id === saved.themeId)) setThemeId(saved.themeId);
     if (typeof saved.wall === "string") setWall(saved.wall);
     if (saved.walls) {
       const next: Record<string, string> = {};
@@ -3197,7 +3205,20 @@ function Home() {
   return (
     <main
       className="mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden bg-bg text-fg"
-      style={{ ["--color-accent" as string]: accent, ["--bubble-alpha" as string]: `${Math.round(bubbleOpacity * 100)}%` }}
+      style={{
+        ["--color-bg" as string]: theme.colors.bg,
+        ["--color-surface" as string]: theme.colors.surface,
+        ["--color-raised" as string]: theme.colors.raised,
+        ["--color-line" as string]: theme.colors.line,
+        ["--color-fg" as string]: theme.colors.fg,
+        ["--color-muted" as string]: theme.colors.muted,
+        ["--color-faint" as string]: theme.colors.faint,
+        ["--color-accent" as string]: accent,
+        ["--color-ink" as string]: theme.colors.ink,
+        ["--color-online" as string]: theme.colors.online,
+        ["--color-danger" as string]: theme.colors.danger,
+        ["--bubble-alpha" as string]: `${Math.round(bubbleOpacity * 100)}%`,
+      }}
       dir={meta.dir}
     >
       {screen === "chats" && (
@@ -3641,6 +3662,8 @@ function Home() {
           langLabel={meta.native}
           onLanguage={() => setScreen("language")}
           onTheme={() => setScreen("theme")}
+          onThemes={() => setScreen("themes")}
+          themeName={theme.name}
           onAgent={() => setScreen("agent")}
           onStore={() => {
             setStoreBack("settings");
@@ -3798,6 +3821,18 @@ function Home() {
           onPick={(color, name) => {
             setAccent(color);
             setToast(t("themeApplied", { name }));
+          }}
+        />
+      )}
+      {screen === "themes" && (
+        <ThemesScreen
+          t={t}
+          current={themeId}
+          onBack={() => setScreen("settings")}
+          onPick={(id) => {
+            const next = themeById(id);
+            setThemeId(next.id);
+            setAccent(next.colors.accent);
           }}
         />
       )}
@@ -7104,7 +7139,7 @@ function Thread({
         </div>
       )}
       {canWrite ? (
-      <div className={`relative flex shrink-0 items-center gap-1 border-t border-line bg-bg px-2 py-2 pb-[max(1rem,env(safe-area-inset-bottom))] ${mentionOpen ? "z-40" : ""}`}>
+      <div className={`relative flex shrink-0 items-center gap-0.5 border-t border-line bg-bg px-1 py-2 pb-[max(1rem,env(safe-area-inset-bottom))] ${mentionOpen ? "z-40" : ""}`}>
         {mentionOpen && (
           <>
             <div className="fixed inset-0 z-30" onPointerDown={() => setMentionClosed(true)} />
@@ -7155,26 +7190,27 @@ function Thread({
         {!recording && (
           <>
             <button
-              className="grid h-11 w-11 place-items-center text-accent"
+              className="grid h-10 w-10 place-items-center text-accent"
               onClick={() => setAttachOpen(!attachOpen)}
               aria-label={t("attach")}
               title={t("attach")}
             >
               <Plus size={22} />
             </button>
-            <button className="grid h-11 w-11 place-items-center text-accent" onClick={() => void shareChat()} aria-label={t("share")} title={t("share")}>
+            <button className="grid h-10 w-10 place-items-center text-accent" onClick={() => void shareChat()} aria-label={t("share")} title={t("share")}>
               <Share2 size={20} />
             </button>
           </>
         )}
         {locked && recording ? (
-          <button className="h-11 flex-1 rounded-full bg-surface text-sm text-danger" onClick={() => stopRec(false)}>
+          <button className="h-12 flex-1 rounded-full bg-surface text-sm text-danger" onClick={() => stopRec(false)}>
             {t("cancel")}
           </button>
         ) : recording ? (
           <p className="min-w-0 flex-1 truncate px-3 text-sm text-muted">{canceling ? t("slideCancel") : t("slideUp")}</p>
         ) : (
-          <div className="flex h-11 min-w-0 flex-1 items-center rounded-full bg-surface pl-4 pr-1">
+          <>
+          <div className="flex h-12 min-w-0 flex-1 items-center rounded-full bg-surface pl-3 pr-1">
             <input
               value={draft}
               onChange={(e) => { setDraft(e.target.value); setMentionClosed(false); setMentionIdx(0); }}
@@ -7197,25 +7233,30 @@ function Thread({
             />
             <button
               type="button"
-              className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${spoilerOn ? "text-accent" : "text-faint"}`}
-              onClick={() => setSpoilerOn(!spoilerOn)}
-              aria-label={t("spoilerToggle")}
-              aria-pressed={spoilerOn}
-              title={t("spoilerToggle")}
-              data-spoiler-toggle={spoilerOn ? "on" : "off"}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted"
+              onClick={() => setEmojiOpen(!emojiOpen)}
+              aria-label="emoji"
+              title="emoji"
             >
-              <EyeOff size={18} />
+              <Smile size={18} />
             </button>
           </div>
-        )}
-        {!recording && (
-          <button className="grid h-11 w-11 place-items-center" onClick={() => setEmojiOpen(!emojiOpen)} aria-label="emoji">
-            <Smile size={20} />
+          <button
+            type="button"
+            className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${spoilerOn ? "text-accent" : "text-faint"}`}
+            onClick={() => setSpoilerOn(!spoilerOn)}
+            aria-label={t("spoilerToggle")}
+            aria-pressed={spoilerOn}
+            title={t("spoilerToggle")}
+            data-spoiler-toggle={spoilerOn ? "on" : "off"}
+          >
+            <EyeOff size={18} />
           </button>
+          </>
         )}
         {!draft.trim() && !recording && (
           <button
-            className="grid h-11 w-11 shrink-0 touch-none place-items-center text-accent"
+            className="grid h-10 w-10 shrink-0 touch-none place-items-center text-accent"
             onPointerDown={(e) => {
               videoBtnY.current = e.clientY;
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -7239,7 +7280,7 @@ function Thread({
         )}
         {draft.trim() && !recording ? (
           <button
-            className="grid h-11 w-11 touch-none place-items-center rounded-full bg-accent text-ink"
+            className="grid h-10 w-10 touch-none place-items-center rounded-full bg-accent text-ink"
             onPointerDown={() => {
               sendLongPressed.current = false;
               sendTimer.current = window.setTimeout(() => {
@@ -7263,12 +7304,12 @@ function Thread({
             <Send size={16} />
           </button>
         ) : locked && recording ? (
-          <button className="grid h-11 w-11 place-items-center rounded-full bg-accent text-ink" onClick={() => stopRec(true)} aria-label={t("send")}>
+          <button className="grid h-10 w-10 place-items-center rounded-full bg-accent text-ink" onClick={() => stopRec(true)} aria-label={t("send")}>
             <Send size={16} />
           </button>
         ) : (
           <button
-            className="grid h-11 w-11 touch-none place-items-center rounded-full bg-accent text-ink"
+            className="grid h-10 w-10 touch-none place-items-center rounded-full bg-accent text-ink"
             style={{ transform: `translateY(${-lift}px)` }}
             aria-label={t("slideUp")}
             onPointerDown={onMicDown}
@@ -12072,6 +12113,8 @@ function SettingsScreen({
   langLabel,
   onLanguage,
   onTheme,
+  onThemes,
+  themeName,
   onAgent,
   onStore,
   onBackup,
@@ -12090,6 +12133,8 @@ function SettingsScreen({
   langLabel: string;
   onLanguage: () => void;
   onTheme: () => void;
+  onThemes: () => void;
+  themeName: string;
   onAgent: () => void;
   onStore: () => void;
   onBackup: () => void;
@@ -12104,7 +12149,7 @@ function SettingsScreen({
   onRow: (key: CopyKey) => void;
   marks: Partial<Record<CopyKey, string>>;
 }) {
-  const sections: { title: CopyKey; rows: { label: CopyKey; sub: CopyKey; action?: "lang" | "theme" | "agent" | "store" | "backup"; toggle?: "market" }[] }[] = [
+  const sections: { title: CopyKey; rows: { label: CopyKey; sub: CopyKey; action?: "lang" | "theme" | "themes" | "agent" | "store" | "backup"; toggle?: "market" }[] }[] = [
     {
       title: "secAgent",
       rows: [
@@ -12134,6 +12179,10 @@ function SettingsScreen({
         { label: "marketSetting", sub: "marketSettingHint", toggle: "market" },
         { label: "clearHistory", sub: "clearSub" },
       ],
+    },
+    {
+      title: "secThemes",
+      rows: [{ label: "themes", sub: "themesSub", action: "themes" }],
     },
     {
       title: "secNotif",
@@ -12217,6 +12266,7 @@ function SettingsScreen({
                 }
                 if (row.action === "lang") onLanguage();
                 else if (row.action === "theme") onTheme();
+                else if (row.action === "themes") onThemes();
                 else if (row.action === "agent") onAgent();
                 else if (row.action === "store") onStore();
                 else if (row.action === "backup") onBackup();
@@ -12227,7 +12277,7 @@ function SettingsScreen({
               <span className="min-w-0 flex-1">
                 <span className={`block font-medium ${row.label === "logout" ? "text-danger" : ""}`}>{t(row.label)}</span>
                 <span className="block truncate text-sm text-muted">
-                  {row.action === "lang" ? `${langLabel} · ${t(row.sub)}` : t(row.sub)}
+                  {row.action === "lang" ? `${langLabel} · ${t(row.sub)}` : row.action === "themes" ? `${themeName} · ${t(row.sub)}` : t(row.sub)}
                 </span>
               </span>
               {row.toggle === "market" ? (
@@ -12340,6 +12390,78 @@ function ThemeScreen({
           </button>
         ))}
       </div>
+    </section>
+  );
+}
+
+// Sezione Temi: 50 temi in due gruppi (Fulgor + altri). Ogni scheda mostra
+// una mini-anteprima live con i colori del tema (sfondo + due mini-bolle);
+// il tap applica subito il tema a tutta l'app e allinea l'accento.
+function ThemesScreen({
+  t,
+  current,
+  onBack,
+  onPick,
+}: {
+  t: (k: CopyKey) => string;
+  current: string;
+  onBack: () => void;
+  onPick: (id: string) => void;
+}) {
+  const groups: { title: CopyKey; items: typeof THEME_LIST }[] = [
+    { title: "themesFulgor", items: THEME_LIST.filter((item) => item.fulgor) },
+    { title: "themesOther", items: THEME_LIST.filter((item) => !item.fulgor) },
+  ];
+  return (
+    <section className="h-full min-h-0 flex-1 overflow-y-auto pb-24">
+      <header className="flex items-center gap-2 px-2 py-2">
+        <button className="grid h-11 w-11 place-items-center text-accent" onClick={onBack} aria-label={t("back")}>
+          <ChevronLeft />
+        </button>
+        <h1 className="text-base font-semibold">{t("themes")}</h1>
+      </header>
+      <p className="px-4 pb-2 text-sm text-muted">{t("themesSub")}</p>
+      {groups.map((group) => (
+        <div key={group.title}>
+          <h2 className="px-4 pt-2 pb-1 text-xs font-medium tracking-wide text-accent">{t(group.title)}</h2>
+          <div className="grid grid-cols-2 gap-3 px-4 pt-1 pb-2">
+            {group.items.map((item) => {
+              const active = item.id === current;
+              const c = item.colors;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-theme-id={item.id}
+                  aria-pressed={active}
+                  onClick={() => onPick(item.id)}
+                  className={`overflow-hidden rounded-2xl text-start ${active ? "ring-2 ring-accent" : "ring-1 ring-line"}`}
+                  style={{ background: c.bg }}
+                >
+                  <span className="flex flex-col items-start gap-1.5 p-2.5">
+                    <span className="max-w-[85%] rounded-xl px-2 py-1 text-[11px] leading-tight" style={{ background: c.raised, color: c.fg }}>
+                      Ciao, come va?
+                    </span>
+                    <span className="max-w-[85%] self-end rounded-xl px-2 py-1 text-[11px] leading-tight" style={{ background: c.accent, color: c.ink }}>
+                      Bene, grazie!
+                    </span>
+                  </span>
+                  <span className="flex items-center justify-between gap-2 px-2.5 py-2" style={{ background: c.surface }}>
+                    <span className="min-w-0 truncate text-sm font-medium" style={{ color: c.fg }}>
+                      {item.name}
+                    </span>
+                    {active ? (
+                      <Check size={16} className="shrink-0" color={c.accent} />
+                    ) : (
+                      <span className="h-3.5 w-3.5 shrink-0 rounded-full" style={{ background: c.accent }} />
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </section>
   );
 }

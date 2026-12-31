@@ -1,0 +1,34 @@
+{
+  "themes": {
+    "it": "Temi",
+    "en": "Themes",
+    "es": "Temas",
+    "fr": "Thèmes",
+    "de": "Designs",
+    "pt": "Temas"
+  },
+  "themesSub": {
+    "it": "Scegli i colori dell'app",
+    "en": "Choose the app colors",
+    "es": "Elige los colores de la app",
+    "fr": "Choisis les couleurs de l'app",
+    "de": "Wähle die Farben der App",
+    "pt": "Escolhe as cores da app"
+  },
+  "themesFulgor": {
+    "it": "Temi Fulgor",
+    "en": "Fulgor themes",
+    "es": "Temas Fulgor",
+    "fr": "Thèmes Fulgor",
+    "de": "Fulgor-Designs",
+    "pt": "Temas Fulgor"
+  },
+  "themesOther": {
+    "it": "Altri temi",
+    "en": "Other themes",
+    "es": "Otros temas",
+    "fr": "Autres thèmes",
+    "de": "Andere Designs",
+    "pt": "Outros temas"
+  }
+}
