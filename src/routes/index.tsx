@@ -15,7 +15,6 @@ import {
   ChevronLeft,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Clock,
   Crop,
   Delete,
@@ -7019,6 +7018,9 @@ function Thread({
     setLocked(false);
     setLift(0);
     setArmed(true);
+    // La registrazione parte subito alla pressione, come WhatsApp: prima
+    // partiva solo scorrendo su, quindi una semplice pressione non faceva nulla.
+    void beginRec();
   }
 
   function onMicMove(e: ReactPointerEvent<HTMLButtonElement>) {
@@ -7027,7 +7029,8 @@ function Thread({
     const up = g.y - e.clientY;
     const left = g.x - e.clientX;
     setLift(Math.max(0, Math.min(up, 150)));
-    if (up > 52 && !liveRef.current) void beginRec();
+    // La registrazione parte già in onMicDown: qui resta solo il blocco
+    // (scorri su) e l'annullamento (scorri a sinistra).
     if (liveRef.current && up > 120) {
       lockRef.current = true;
       setLocked(true);
@@ -8234,12 +8237,6 @@ function Thread({
             <Mic size={18} />
             {t("voiceMode")}
           </button>
-        )}
-        {armed && !recording && (
-          <div className="pointer-events-none absolute bottom-16 end-4 flex flex-col items-center text-accent">
-            <ChevronUp size={18} />
-            <span className="text-[11px]">{t("slideUp")}</span>
-          </div>
         )}
         {recording && !locked && (
           <div className="pointer-events-none absolute bottom-16 end-4 flex flex-col items-center text-muted">
