@@ -4094,6 +4094,9 @@ function MsgMeta({ m, t, onGold }: { m: Msg; t: (k: CopyKey) => string; onGold: 
 
 function plainOf(m: Msg, t: (k: CopyKey) => string) {
   if (m.removed) return m.text ?? "";
+  // Spoiler: mai in chiaro fuori dalla bolla (speciali, salvati, barra dei
+  // fissati, ricerca, inoltro/copia, export) — solo il segnaposto.
+  if (m.spoiler) return t("spoilerLabel");
   if (m.pay) return m.pay;
   if (m.viewOnce && m.kind === "photo") return t("viewOncePhoto");
   if (m.viewOnce && m.kind === "video") return t("viewOnceVideo");
@@ -4131,7 +4134,7 @@ function exportLineOf(m: Msg, t: (k: CopyKey) => string): string {
   if (m.viewOnce || m.removed || (m.expiresAt && m.expiresAt <= Date.now())) return t("replyUnavailable");
   if (m.pay) return `${t("fulgorSent")}: ${m.pay}${m.note ? ` — “${m.note}”` : ""}`;
   if (m.gift) return `${t("giftTitle")}: ${fmtUnits(m.gift.amountUnits)} ${TICKERS[m.gift.coin]}${m.gift.message ? ` — “${m.gift.message}”` : ""}`;
-  const caption = m.text ? ` ${m.text}` : "";
+  const caption = m.spoiler ? "" : (m.text ? ` ${m.text}` : "");
   if (m.kind === "photo") return `[${t("sentPhoto")}]${caption}`;
   if (m.kind === "video" || m.kind === "mini") return `[${t("sentVideo")}]${caption}`;
   if (m.kind === "videomsg") return `[${t("sentVideomsg")}]${caption}`;
@@ -4824,6 +4827,16 @@ function Chats({
         </label>
       </div>
       <div className="flex gap-3 overflow-x-auto px-4 py-2">
+        {showMarket && (
+          <button className="flex w-16 shrink-0 flex-col items-center gap-1" onClick={onOpenMarket} aria-label={t("marketTitle")}>
+            <span className="rounded-full bg-accent p-0.5">
+              <span className="grid h-12 w-12 place-items-center rounded-full bg-surface text-accent">
+                <TrendingUp size={22} />
+              </span>
+            </span>
+            <span className="w-full truncate text-center text-xs text-muted">{t("marketLabel")}</span>
+          </button>
+        )}
         {showMyStatus ? (
           <div className="flex w-16 shrink-0 flex-col items-center gap-1">
             <span className="relative">
@@ -4873,13 +4886,6 @@ function Chats({
           <span className="flex-1 font-medium">{t("community")}</span>
           <ChevronRight size={16} className="text-faint" />
         </button>
-        {showMarket && (
-          <button className="flex w-full items-center gap-3 px-4 py-3 text-start text-accent" onClick={onOpenMarket} aria-label={t("marketTitle")}>
-            <TrendingUp size={18} />
-            <span className="flex-1 font-medium">{t("marketLabel")}</span>
-            <ChevronRight size={16} className="text-faint" />
-          </button>
-        )}
         {chats.some((c) => flags[c.id]?.archive && !lockedChatIds.includes(c.id)) && (
           <button className="flex w-full items-center gap-3 px-4 py-3 text-start text-accent" onClick={() => { setShowArchive((v) => !v); setShowLocked(false); }}>
             <Archive size={18} />
@@ -5943,7 +5949,8 @@ function Thread({
     const lines = chat.messages
       .filter((m) => !m.kind && !m.removed && !m.pay)
       .slice(-8)
-      .map((m) => m.text ?? (m.key ? t(m.key) : ""))
+      // plainOf: lo spoiler esce come segnaposto, mai in chiaro.
+      .map((m) => plainOf(m, t))
       .filter(Boolean);
     const text = [nameOf(chat, t), ...lines].join("\n");
     try {

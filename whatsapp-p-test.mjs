@@ -1613,6 +1613,66 @@ const stored2 = await spoilerMsg();
 log("spoiler flag still true after reload", stored2?.spoiler === true);
 t = await text();
 log("normal message still in clear after reload", t.includes(NORMAL));
+
+// 7. Barra dei fissati: lo spoiler fissato mostra "Spoiler", non il testo
+const longPressSpoiler = async () => {
+  for (let i = 0; i < 3; i++) {
+    const storedMsg = await spoilerMsg();
+    if (!storedMsg) return false;
+    const bubble = page.locator(`#msg-${storedMsg.id}`);
+    await bubble.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    const box = await bubble.boundingBox();
+    if (!box) continue;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    if ((await page.getByRole("button", { name: "Fissa", exact: true }).count()) > 0) return true;
+  }
+  return false;
+};
+log("long-press opens menu on spoiler bubble", await longPressSpoiler());
+await page.getByRole("button", { name: "Fissa", exact: true }).click();
+await page.waitForTimeout(500);
+const barText = await page.locator('[aria-label="Messaggi fissati"]').innerText().catch(() => "");
+log("pinned bar shows Spoiler label, not the text", barText.includes("Spoiler") && !barText.includes(SECRET), barText);
+await page.locator('[aria-label="Messaggi fissati"]').getByRole("button", { name: "Rimuovi dai fissati", exact: true }).first().click();
+await page.waitForTimeout(500);
+
+// 8. Vista speciali: lo spoiler tra i speciali mostra "Spoiler", non il testo
+log("long-press opens menu again for starring", await longPressSpoiler());
+await page.getByRole("button", { name: "Speciale", exact: true }).click();
+await page.waitForTimeout(500);
+await page.getByRole("button", { name: /Sofia M\./ }).first().click();
+await page.waitForTimeout(500);
+t = await text();
+log("info screen opens", t.includes("Info contatto"));
+await page.getByRole("button", { name: /Messaggi importanti/ }).first().click();
+await page.waitForTimeout(500);
+t = await text();
+log("starred view shows Spoiler label, not the text", t.includes("Messaggi importanti") && t.includes("Spoiler") && !t.includes(SECRET), t.slice(0, 300));
+await page.getByRole("button", { name: "Indietro" }).first().click();
+await page.waitForTimeout(400);
+await page.getByRole("button", { name: "Indietro" }).first().click();
+await page.waitForTimeout(500);
+log("thread reopens after starred check", await openChat());
+await longPressSpoiler();
+await page.getByRole("button", { name: "Togli speciale", exact: true }).click().catch(() => {});
+await page.waitForTimeout(400);
+
+// 9. Export: il txt non contiene il testo dello spoiler
+await page.getByRole("button", { name: /Sofia M\./ }).first().click();
+await page.waitForTimeout(500);
+await page.getByRole("button", { name: "Esporta chat" }).scrollIntoViewIfNeeded();
+await page.waitForTimeout(300);
+const dlPromise = page.waitForEvent("download", { timeout: 10000 });
+await page.getByRole("button", { name: "Esporta chat" }).click();
+const dl = await dlPromise;
+await dl.saveAs("/tmp/p-export-spoiler.txt");
+const exported = readFileSync("/tmp/p-export-spoiler.txt", "utf8");
+log("export shows Spoiler placeholder, not the secret text", exported.includes("Spoiler") && !exported.includes(SECRET), exported.slice(0, 300));
 });
 
 await section("stickers", {}, async (page, text) => {
@@ -1764,16 +1824,20 @@ await page.goto(BASE, { waitUntil: "networkidle" });
 await page.getByText("FulgorChat").first().waitFor({ timeout: 10000 });
 await page.waitForTimeout(800);
 
-// 1. Icona visibile di default, vicino a Community
-log("icona Mercato visibile di default", (await marketBtn().count()) === 1);
+// 1. Cerchio visibile di default, primo nella riga degli stati
+log("cerchio Mercato visibile di default", (await marketBtn().count()) === 1);
 const orderOk = await page.evaluate(() => {
-  const btns = [...document.querySelectorAll("button")];
-  const comm = btns.find((b) => b.textContent?.includes("Community"));
-  const mkt = btns.find((b) => b.getAttribute("aria-label") === "Mercato crypto");
-  if (!comm || !mkt) return false;
-  return comm.compareDocumentPosition(mkt) & Node.DOCUMENT_POSITION_FOLLOWING ? true : false;
+  const mkt = document.querySelector('button[aria-label="Mercato crypto"]');
+  if (!mkt) return false;
+  const row = mkt.closest("div.flex.gap-3.overflow-x-auto");
+  if (!row) return false;
+  return row.querySelector("button") === mkt;
 });
-log("icona Mercato dopo la riga Community", orderOk);
+log("cerchio Mercato primo nella riga degli stati", orderOk);
+
+// Screenshot: lista chat con il cerchio Mercato in cima vicino agli stati
+await page.screenshot({ path: "screenshots/lotto4-17-market-top.png" });
+log("screenshot lotto4-17-market-top.png", true);
 
 // 2. Tocco -> foglio aperto DENTRO l'app, nessuna nuova scheda
 await marketBtn().click();
