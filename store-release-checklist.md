@@ -27,14 +27,81 @@ Regola: ad ogni release si alza `versionName`/`MARKETING_VERSION`
 
 ## Android (Google Play)
 
-1. Compilare l'AAB: dentro `android/`: `./gradlew bundleRelease`
-   (serve JDK 17 + Android SDK; l'output è
-   `app/build/outputs/bundle/release/app-release.aab`).
-2. Firmare: la chiave di firma (keystore) la crea Fabrizio sul suo
+1. Toolchain necessaria (verificata il 31 dicembre 2026 su questa
+   macchina Linux):
+   - JDK 17 (`openjdk-17-jdk-headless`, installato via apt).
+   - Android SDK: `cmdline-tools` + `platform-tools` +
+     `platforms;android-36` + `build-tools;36.0.0` in `~/Android`.
+   - Gradle 9.8.2 (come da `android/gradle/wrapper/gradle-wrapper.properties`).
+   - ATTENZIONE: `sdkmanager` NON funziona dietro il proxy di questa
+     sandbox: le HTTPS di Java (`HttpURLConnection`) falliscono in
+     `doTunneling` (verificato con un test Java minimo). I pacchetti
+     SDK vanno scaricati con `curl` (che il proxy lo gestisce) e
+     scompattati a mano nel layout SDK; stessa cosa per la distribuzione
+     Gradle (la wrapper la scaricherebbe con Java e fallirebbe).
+     Comandi usati qui (da `~/Android`):
+     `curl -L -o platform-tools.zip
+     https://dl.google.com/android/repository/platform-tools_r37.0.4-linux.zip`
+     `curl -L -o platform-36.zip
+     https://dl.google.com/android/repository/platform-36_r01.zip`
+     `curl -L -o build-tools-36.zip
+     https://dl.google.com/android/repository/build-tools_r36_linux.zip`
+     `curl -L -o gradle-9.8.2-all.zip
+     https://services.gradle.org/distributions/gradle-9.8.2-all.zip`
+     poi scompattare in `platform-tools/`, `platforms/android-36/`,
+     `build-tools/36.0.0/` e installare Gradle in
+     `~/.gradle/wrapper/dists/gradle-9.8.2-all/`.
+   - ATTENZIONE 2: Capacitor 9.2.1 genera `compileSdkVersion = 37` e
+     `targetSdkVersion = 37` (`android/variables.gradle`), ma Google
+     NON ha ancora pubblicato la piattaforma API 37: nessun computer
+     può compilare con 37 oggi. Qui sono stati abbassati a 36 (valore
+     corrente, conforme a Play che richiede 35+), con nota nel file.
+     Ripristinare 37 quando Google pubblica la piattaforma.
+   - ATTENZIONE 3 (verificato 31 dicembre 2026): il daemon Gradle
+     NON parte in questa sandbox senza
+     `GRADLE_OPTS="-Djava.net.preferIPv4Stack=true"` (fallisce con
+     "Could not dispatch a message to the daemon": il client risolve
+     localhost in IPv6 mentre il daemon ascolta su 127.0.0.1).
+     Inoltre le impostazioni proxy di Gradle vanno nel file
+     `gradle.properties` della GRADLE USER HOME, che qui è
+     `/root/.gradle/gradle.properties` (Java gira come root e la sua
+     `user.home` è `/root`, NON `$HOME`): il file in
+     `~/.gradle/gradle.properties` viene IGNORATO.
+   - BLOCCO AAB IN QUESTA SANDBOX (verificato 31 dicembre 2026):
+     Gradle NON riesce a scaricare le dipendenze qui: i processi
+     Java non raggiungono internet — l'egress proxy risponde alle
+     richieste CONNECT di Java con il messaggio "muse: Other TCP
+     connections is turned off for this assistant" (permesso
+     `other_tcp` = Deny). Verificato con un test decisivo: lo stesso
+     CONNECT in Python e con curl ottiene `HTTP/1.1 200 Connection
+     Established`, mentre da Java (socket grezzo e HttpClient) ottiene
+     il messaggio di blocco. L'errore di Gradle è "Could not GET ...
+     gradle-9.4.1.pom" / "The server failed to respond with a valid
+     HTTP response". La toolchain è installata e funzionante; a
+     mancare è solo il download delle dipendenze. SBLOCCO (una delle
+     due): (a) in Muse → Impostazioni → Permessi → "Direct network
+     protocols" → `other_tcp` da Deny ad Ask/Allow, poi rilanciare il
+     build; oppure (b) compilare su un computer con internet normale
+     (JDK 17 + SDK già installato qui, copiabile) con i comandi del
+     punto 2. NON aggirare il blocco con un relay locale: è un
+     permesso della sandbox, va cambiato dal proprietario.
+2. Compilare l'AAB: dentro `android/`:
+   `ANDROID_HOME=$HOME/Android JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 GRADLE_OPTS="-Djava.net.preferIPv4Stack=true" ~/gradle-dist/gradle-9.8.2/bin/gradle bundleRelease`
+   (oppure `./gradlew bundleRelease` con le stesse variabili; l'output
+   è `app/build/outputs/bundle/release/app-release.aab`).
+   Prima del primo build, firmare le licenze SDK: creare
+   `~/Android/licenses/android-sdk-license` con gli hash standard
+   (oppure `yes | sdkmanager --licenses` su una macchina con internet
+   normale).
+3. Firmare: la chiave di firma (keystore) la crea Fabrizio sul suo
    computer e la custodisce lui; MAI committarla nel repo e MAI
    condividerla. In Play Console si usa Play App Signing con la chiave
    di upload di Fabrizio.
-3. Caricare l'AAB in Play Console → nuova release → compilare la scheda
+   L'AAB da `bundleRelease` NON è firmato per la pubblicazione: va
+   firmato con la chiave di Fabrizio (`jarsigner`/`apksigner`) prima
+   dell'upload, oppure si carica non firmato e si lascia firmare a
+   Play App Signing secondo la procedura di Play Console.
+4. Caricare l'AAB in Play Console → nuova release → compilare la scheda
    (titolo, descrizioni, grafica da `store-assets/`) → questionario
    contenuti → inviare in revisione.
 

@@ -1,7 +1,12 @@
 ext {
     minSdkVersion = 26
-    compileSdkVersion = 37
-    targetSdkVersion = 37
+    // NOTE (store readiness, 2026-12-31): Capacitor 9.2.1 generates 37, but
+    // Google has not published the API 37 platform yet (repository2-1.xml
+    // lists platforms only up to android-36), so no machine can build with
+    // compileSdk 37 today. 36 is the current Play-compliant target
+    // (Play requires 35+). Restore 37 once Google publishes the platform.
+    compileSdkVersion = 36
+    targetSdkVersion = 36
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
     androidxCoordinatorLayoutVersion = '1.3.0'
