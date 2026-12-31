@@ -63,6 +63,7 @@ import {
   Split,
   Sticker,
   Store,
+  SwitchCamera,
   Timer,
   Trash2,
   TrendingUp,
@@ -3923,6 +3924,7 @@ function Home() {
           onAddParticipant={(id) =>
             setCall((prev) => (prev && !prev.participantIds.includes(id) ? { ...prev, participantIds: [...prev.participantIds, id] } : prev))
           }
+          onToast={(m) => setToast(m)}
           onEnd={(seconds) => {
             const mins = Math.floor(seconds / 60);
             const stamp = `${mins}:${String(seconds % 60).padStart(2, "0")}`;
@@ -7172,38 +7174,39 @@ function Thread({
         ) : recording ? (
           <p className="min-w-0 flex-1 truncate px-3 text-sm text-muted">{canceling ? t("slideCancel") : t("slideUp")}</p>
         ) : (
-          <input
-            value={draft}
-            onChange={(e) => { setDraft(e.target.value); setMentionClosed(false); setMentionIdx(0); }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && mentionOpen) { setMentionClosed(true); return; }
-              if (mentionOpen && e.key === "ArrowDown") { e.preventDefault(); setMentionIdx((i) => (i + 1) % mentionFiltered.length); return; }
-              if (mentionOpen && e.key === "ArrowUp") { e.preventDefault(); setMentionIdx((i) => (i - 1 + mentionFiltered.length) % mentionFiltered.length); return; }
-              if (mentionOpen && e.key === "Enter" && mentionSel) { e.preventDefault(); pickMention(mentionSel); return; }
-              if (e.key === "Enter" && enterSends) onSend();
-            }}
-            placeholder={t("messagePh")}
-            onFocus={() => {
-              const el = scroller.current;
-              if (!el) return;
-              window.setTimeout(() => {
-                el.scrollTop = el.scrollHeight;
-              }, 60);
-            }}
-            className="h-11 min-w-0 flex-1 rounded-full bg-surface px-4 text-base outline-none placeholder:text-faint"
-          />
-        )}
-        {!recording && (
-          <button
-            className={`grid h-11 w-11 place-items-center ${spoilerOn ? "text-accent" : "text-faint"}`}
-            onClick={() => setSpoilerOn(!spoilerOn)}
-            aria-label={t("spoilerToggle")}
-            aria-pressed={spoilerOn}
-            title={t("spoilerToggle")}
-            data-spoiler-toggle={spoilerOn ? "on" : "off"}
-          >
-            <EyeOff size={20} />
-          </button>
+          <div className="flex h-11 min-w-0 flex-1 items-center rounded-full bg-surface pl-4 pr-1">
+            <input
+              value={draft}
+              onChange={(e) => { setDraft(e.target.value); setMentionClosed(false); setMentionIdx(0); }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && mentionOpen) { setMentionClosed(true); return; }
+                if (mentionOpen && e.key === "ArrowDown") { e.preventDefault(); setMentionIdx((i) => (i + 1) % mentionFiltered.length); return; }
+                if (mentionOpen && e.key === "ArrowUp") { e.preventDefault(); setMentionIdx((i) => (i - 1 + mentionFiltered.length) % mentionFiltered.length); return; }
+                if (mentionOpen && e.key === "Enter" && mentionSel) { e.preventDefault(); pickMention(mentionSel); return; }
+                if (e.key === "Enter" && enterSends) onSend();
+              }}
+              placeholder={t("messagePh")}
+              onFocus={() => {
+                const el = scroller.current;
+                if (!el) return;
+                window.setTimeout(() => {
+                  el.scrollTop = el.scrollHeight;
+                }, 60);
+              }}
+              className="h-full min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-faint"
+            />
+            <button
+              type="button"
+              className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${spoilerOn ? "text-accent" : "text-faint"}`}
+              onClick={() => setSpoilerOn(!spoilerOn)}
+              aria-label={t("spoilerToggle")}
+              aria-pressed={spoilerOn}
+              title={t("spoilerToggle")}
+              data-spoiler-toggle={spoilerOn ? "on" : "off"}
+            >
+              <EyeOff size={18} />
+            </button>
+          </div>
         )}
         {!recording && (
           <button className="grid h-11 w-11 place-items-center" onClick={() => setEmojiOpen(!emojiOpen)} aria-label="emoji">
@@ -12578,6 +12581,7 @@ function CallScreen({
   allContacts,
   onAddParticipant,
   onEnd,
+  onToast,
 }: {
   t: (k: CopyKey) => string;
   name: string;
@@ -12589,9 +12593,18 @@ function CallScreen({
   allContacts: Chat[];
   onAddParticipant: (id: string) => void;
   onEnd: (seconds: number) => void;
+  onToast?: (msg: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // Flusso video mostrato ora (flusso iniziale, o quello della fotocamera
+  // scelta con il flip) e track video live: dopo un flip lo stream in
+  // streamRef ha la vecchia track video ferma, quindi cam on/off e
+  // riattacco usano questi ref.
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const flippingRef = useRef(false);
+  const [facing, setFacing] = useState<"user" | "environment">("user");
   const [live, setLive] = useState(false);
   const [muted, setMuted] = useState(false);
   const [cam, setCam] = useState(video);
@@ -12647,6 +12660,55 @@ function CallScreen({
     };
   }, []);
 
+  // Gira la fotocamera in diretta (anteriore <-> posteriore) senza
+  // interrompere la chiamata: ferma solo la track video corrente e ne
+  // acquisisce una nuova con la facingMode opposta. L'audio resta quello
+  // dello stream iniziale. Se la nuova acquisizione fallisce (es. nessuna
+  // fotocamera posteriore) la chiamata resta sulla fotocamera corrente.
+  async function flipCam() {
+    if (!video || flippingRef.current) return;
+    const next = facing === "user" ? "environment" : "user";
+    flippingRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: next } });
+      const track = stream.getVideoTracks()[0];
+      if (!track) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        throw new Error("no video track");
+      }
+      videoTrackRef.current?.stop();
+      videoTrackRef.current = track;
+      videoStreamRef.current = stream;
+      if (videoRef.current) {
+        try {
+          videoRef.current.srcObject = stream;
+        } catch {
+          /* stream non valido per l'elemento: lo stato resta comunque aggiornato */
+        }
+        void videoRef.current.play().catch(() => undefined);
+      }
+      const actual = track.getSettings?.().facingMode;
+      setFacing(actual === "environment" ? "environment" : actual === "user" ? "user" : next);
+    } catch {
+      onToast?.(t("flipCamFailed"));
+    } finally {
+      flippingRef.current = false;
+    }
+  }
+
+  // Se la camera viene riaccesa dopo essere stata spenta, l'elemento video
+  // è stato rimontato senza srcObject: riattacca il flusso corrente.
+  useEffect(() => {
+    if (video && cam && videoRef.current && videoStreamRef.current && !videoRef.current.srcObject) {
+      try {
+        videoRef.current.srcObject = videoStreamRef.current;
+      } catch {
+        /* ignore */
+      }
+      void videoRef.current.play().catch(() => undefined);
+    }
+  }, [video, cam]);
+
   useEffect(() => {
     let gone = false;
     const wait = window.setTimeout(() => {
@@ -12660,8 +12722,20 @@ function CallScreen({
           return;
         }
         streamRef.current = stream;
+        if (videoStreamRef.current) {
+          // Un flip ha già sostituito l'anteprima: di questo flusso serve
+          // solo l'audio, la track video va fermata.
+          stream.getVideoTracks().forEach((track) => track.stop());
+          return;
+        }
+        videoStreamRef.current = stream;
+        videoTrackRef.current = stream.getVideoTracks()[0] ?? null;
         if (videoRef.current) {
-          videoRef.current.srcObject = stream;
+          try {
+            videoRef.current.srcObject = stream;
+          } catch {
+            /* stream non valido per l'elemento: la chiamata resta attiva */
+          }
           void videoRef.current.play().catch(() => undefined);
         }
       })
@@ -12670,6 +12744,7 @@ function CallScreen({
       gone = true;
       window.clearTimeout(wait);
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      videoStreamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, [video, t]);
 
@@ -12683,11 +12758,21 @@ function CallScreen({
 
   return (
     <div className="fixed inset-y-0 left-1/2 z-50 flex w-full max-w-[430px] -translate-x-1/2 flex-col bg-bg text-fg">
-      {video && cam && <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />}
+      {video && cam && (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          className="absolute inset-0 h-full w-full object-cover"
+          style={facing === "user" ? { transform: "scaleX(-1)" } : undefined}
+        />
+      )}
       <div className="relative flex flex-1 flex-col items-center justify-center gap-3 px-6">
         {!(video && cam) && <Avatar initials={initials} av={av} skin={photo} />}
         <p className="text-center text-2xl font-semibold">{name}</p>
         <p className="text-sm text-muted">{held ? t("callHold") : live ? `${t("inCall")} · ${stamp}` : t("calling")}</p>
+        {video && cam && <p className="text-xs text-muted">{facing === "user" ? t("camFront") : t("camBack")}</p>}
         {participants.length > 1 && (
           <span className="flex flex-col items-center gap-1">
             <span className="flex -space-x-2">
@@ -12748,6 +12833,15 @@ function CallScreen({
         >
           <ScreenShare />
         </button>
+        {video && (
+          <button
+            className={`grid h-12 w-12 place-items-center rounded-full ${facing === "environment" ? "bg-accent text-ink" : "bg-raised"}`}
+            onClick={() => void flipCam()}
+            aria-label={t("flipCam")}
+          >
+            <SwitchCamera />
+          </button>
+        )}
       </div>
       <div className="relative flex items-center justify-center gap-5 pb-[max(2.5rem,env(safe-area-inset-bottom))]">
         <button
@@ -12768,9 +12862,7 @@ function CallScreen({
             className="grid h-14 w-14 place-items-center rounded-full bg-raised"
             onClick={() => {
               const next = !cam;
-              streamRef.current?.getVideoTracks().forEach((track) => {
-                track.enabled = next;
-              });
+              if (videoTrackRef.current) videoTrackRef.current.enabled = next;
               setCam(next);
             }}
             aria-label={cam ? t("camOff") : t("camOn")}
