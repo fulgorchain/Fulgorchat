@@ -1410,21 +1410,26 @@ await page.getByText("FulgorChat").first().waitFor({ timeout: 10000 });
 await page.waitForTimeout(800);
 
 const openRecorder = async () => {
-  // Il pulsante video basso ha doppio gesto: swipe su (>40px) = videomessaggio,
-  // tocco = videochiamata. Qui si trascina verso l'alto con il mouse.
-  const swipeUpVideo = async () => {
-    const btn = page.getByRole("button", { name: "Videochiamata", exact: true }).first();
-    const box = await btn.boundingBox();
-    if (!box) return false;
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
-    await page.mouse.move(cx, cy);
-    await page.mouse.down();
-    for (let i = 1; i <= 6; i++) {
-      await page.mouse.move(cx, cy - i * 10);
-      await page.waitForTimeout(30);
+  // Il videomessaggio tondo si apre dalla tendina allegati (+): tile
+  // "Video messaggio". Il pulsante video basso non esiste più.
+  const openViaAttach = async () => {
+    // La bolla videomessaggio tonda in chat è un <button> con lo stesso nome
+    // accessibile ("Video messaggio"): il selettore va limitato alla tendina
+    // allegati, altrimenti dopo il primo invio si clicca la bolla (play/pausa)
+    // invece del tile e il registratore non si apre. Il foglio esiste nel DOM
+    // solo quando è aperto, quindi la sua presenza dice se è aperto o chiuso.
+    const sheet = page.locator("div.shrink-0.grid-cols-4");
+    const tile = sheet.getByRole("button", { name: "Video messaggio", exact: true });
+    if ((await sheet.count()) === 0) {
+      // "Allega" è un toggle: si clicca solo se il foglio è chiuso.
+      await page.getByRole("button", { name: "Allega", exact: true }).click();
+      try {
+        await tile.waitFor({ state: "attached", timeout: 5000 });
+      } catch {
+        return false;
+      }
     }
-    await page.mouse.up();
+    await tile.first().click();
     await page.waitForTimeout(800);
     return (await text()).includes("Registra un video messaggio");
   };
@@ -1434,7 +1439,7 @@ const openRecorder = async () => {
     if ((await text()).includes("Registra un video messaggio")) return true;
     await openThread();
     try {
-      if (await swipeUpVideo()) return true;
+      if (await openViaAttach()) return true;
     } catch {
       await page.waitForTimeout(500);
       continue;
@@ -1444,10 +1449,10 @@ const openRecorder = async () => {
   return (await text()).includes("Registra un video messaggio");
 };
 
-// 1. Il thread si apre e il composer ha il pulsante video (doppio gesto)
+// 1. Il thread si apre e la testata ha il pulsante video accanto alla cornetta
 log("thread Sofia si apre", await openThread(), (await text()).slice(0, 200));
 log(
-  "pulsante video nel composer (Videochiamata)",
+  "pulsante video in testata (Videochiamata)",
   (await page.getByRole("button", { name: "Videochiamata", exact: true }).count()) >= 1,
 );
 
@@ -1515,24 +1520,25 @@ log(
   JSON.stringify(info),
 );
 
-// 7. Una sola icona video: la testata non ha più il pulsante video (solo
-// chiamata vocale); il pulsante basso fa videochiamata col tocco e
-// videomessaggio con lo swipe su.
+// 7. Una sola icona video: in testata, accanto alla cornetta (chiamata
+// vocale); il composer non ha più il pulsante video. Il tap in testata
+// apre la videochiamata; il videomessaggio tondo resta nella tendina
+// allegati (+).
 await page.screenshot({ path: "screenshots/lotto4-18-video.png" });
-log("screenshot lotto4-18-video.png (sola icona video bassa)", true);
+log("screenshot lotto4-18-video.png (icona video in testata)", true);
 const videoBtns = page.getByRole("button", { name: "Videochiamata", exact: true });
-log("una sola icona video (quella bassa nel composer)", (await videoBtns.count()) === 1);
-log("testata con solo chiamata vocale", (await page.getByRole("button", { name: "Chiamata", exact: true }).count()) >= 1);
-// Tocco sul pulsante basso -> schermata videochiamata
+log("una sola icona video (quella in testata)", (await videoBtns.count()) === 1);
+log("testata con chiamata vocale e video", (await page.getByRole("button", { name: "Chiamata", exact: true }).count()) >= 1);
+// Tocco sul pulsante in testata -> schermata videochiamata
 await videoBtns.first().click();
 await page.waitForTimeout(1000);
 t = await text();
-log("tocco sul pulsante basso apre la videochiamata", t.includes("In chiamata") && t.includes("Sofia M."), t.slice(0, 300));
+log("tocco sul pulsante in testata apre la videochiamata", t.includes("In chiamata") && t.includes("Sofia M."), t.slice(0, 300));
 await page.getByRole("button", { name: "Termina" }).click();
 await page.waitForTimeout(600);
 log("videochiamata terminata, si torna nel thread", await openThread());
-// Swipe su sullo stesso pulsante -> registratore video tondo
-log("swipe su sul pulsante basso apre il registratore", await openRecorder());
+// Tile "Video messaggio" nella tendina allegati -> registratore video tondo
+log("tile allegati apre il registratore", await openRecorder());
 });
 
 await section("spoiler", {}, async (page, text) => {
