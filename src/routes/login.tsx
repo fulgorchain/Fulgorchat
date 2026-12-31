@@ -136,6 +136,14 @@ function Login() {
             ? "Non hai un account? Registrati"
             : "Hai già un account? Accedi"}
         </button>
+
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/" })}
+          className="w-full cursor-pointer text-center text-sm text-muted underline-offset-4 hover:underline"
+        >
+          ← Torna all&apos;app
+        </button>
       </div>
     </main>
   );

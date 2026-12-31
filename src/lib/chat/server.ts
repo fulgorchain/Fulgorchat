@@ -11,6 +11,7 @@
  * docs/real-chat-design.md.
  */
 import { createServerFn } from "@tanstack/react-start";
+import { put } from "@vercel/blob";
 import { z } from "zod";
 import { getSql } from "@/lib/db";
 import { authMiddleware } from "@/lib/auth/middleware";
@@ -681,4 +682,34 @@ export const addMembers = createServerFn({ method: "POST" })
       added.push(m.handle);
     }
     return { addedHandles: added, unknownHandles: unknown };
+  });
+
+// ── Upload immagini (Vercel Blob) ──────────────────────────────────────────
+// Il client comprime l'immagine (max ~1024 px, JPEG 0.8) e manda qui la data
+// URL base64; il server la scrive sul Blob store con `put()` e restituisce
+// l'URL pubblico, che poi viaggia come `mediaUrl` di un messaggio kind=image.
+// `BLOB_READ_WRITE_TOKEN` è auto-iniettato da Vercel in produzione.
+const uploadImageInput = z.object({
+  dataUrl: z.string().min(1).max(8_000_000),
+});
+
+export const uploadImage = createServerFn({ method: "POST" })
+  .validator((data: unknown) => uploadImageInput.parse(data))
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(
+      data.dataUrl,
+    );
+    if (!m) throw new Error("Immagine non valida");
+    const contentType = m[1];
+    const bytes = Buffer.from(m[2], "base64");
+    if (bytes.length === 0 || bytes.length > 6_000_000) {
+      throw new Error("Immagine troppo grande");
+    }
+    const key = `chat/${context.userId}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
+    const blob = await put(key, bytes, {
+      access: "public",
+      contentType,
+    });
+    return { url: blob.url };
   });
